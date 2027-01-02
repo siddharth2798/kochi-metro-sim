@@ -5,7 +5,7 @@ import { TrackSpline } from '../../sim/spline';
 import { platformZone } from '../corridor';
 import { buildCorridorFootprints, createFootprintIndex } from '../footprints';
 import { Batch, buildFrontBuilding, buildFrontEdge, buildFrontThing, type FrontBatches } from '../frontageModels';
-import { planFrontage, wallHeight, type FrontageData } from '../frontagePlan';
+import { hoardingBoard, planFrontage, wallHeight, type FrontageData } from '../frontagePlan';
 import { FRONT_LAYER, boardText } from '../frontageTextures';
 import { getLandmarkExclusionZones } from '../landmarks';
 import { ROAD_BRIDGES, ROAD_CENTRE_M, onRoadBridge, roadHalfAt, roadRiseAt } from '../roadPlan';
@@ -97,6 +97,18 @@ describe('front row of the Blue Line', () => {
       expect(obstacles.isBlocked(t.x, t.z, 0.1)).toBe(false);
     }
     for (const e of plan.edges) for (let i = 0; i < e.line.length; i += 2) expect(solid.isBlocked(e.line[i], e.line[i + 1], 0)).toBe(false);
+  });
+
+  it('has no end of a hoarding in a building, one on the map included', () => {
+    const built = createFootprintIndex();
+    for (const o of outlines) if (!plan.takesOutline(o)) built.addPolygon(o);
+    for (const b of plan.buildings) built.addPolygon(b.flat);
+    const boards = plan.things.filter((t) => t.t === 'hoarding');
+    expect(boards.length).toBeGreaterThan(data.things.filter((t) => t.t === 'hoarding').length * 0.85);
+    for (const t of boards) {
+      const { w, ux, uz } = hoardingBoard(t);
+      for (const k of [-0.5, 0, 0.5]) expect(built.isBlocked(t.x + ux * w * k, t.z + uz * w * k, 0), `board at ${Math.round(t.s)}`).toBe(false);
+    }
   });
 
   it('leaves no random building or plant in the noted strip', () => {

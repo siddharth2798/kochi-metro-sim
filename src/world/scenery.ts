@@ -28,11 +28,13 @@ import { GroundIndex, distanceToPolygon } from './buildingIndex';
 import type { Streetscape } from './streetscape';
 import { buildCorridorFootprints } from './footprints';
 import { buildFrontage } from './frontage';
-import { planFrontageSteps, type FrontageData, type FrontagePlan } from './frontagePlan';
+import { hoardingBoard, planFrontageSteps, type FrontageData, type FrontagePlan } from './frontagePlan';
 import { deckHeight, type NorthRoad } from './northRoad';
 import { buildHighway, onOwnCourse } from './nh544';
 import { drawHighway } from './nh544Road';
-import { HIGHWAY_APART, INNER_LANE_M, LANE_M, MEDIAN_HALF_M, ROAD_BRIDGES, ROAD_CENTRE_M, hasRoad, roadHalfAt, roadRiseAt } from './roadPlan';
+import { junctionTrees } from './edappallyJunction';
+import { buildJunction } from './edappallyRoads';
+import { FOUR_LANE_HALF_M, HIGHWAY_APART, INNER_LANE_M, LANE_M, MEDIAN_HALF_M, ROAD_BRIDGES, ROAD_CENTRE_M, hasRoad, kerbAt, roadHalfAt, roadRiseAt } from './roadPlan';
 import { roadsBesideBridges } from './roadBridges';
 import { DETOUR, NO_MEDIAN, buildSouthRoad } from './southRoad';
 import { asphalt, setAsphaltWeather } from './asphalt';
@@ -382,14 +384,16 @@ export function* buildScenerySteps(
   const south = buildSouthRoad(spline);
   /** NH 544 between Aluva and Kalamassery, where it does not run round the viaduct. */
   const highway = buildHighway(spline);
+  /** Edappally junction below its flyover, drawn with the landmarks. */
+  const junction = buildJunction(spline);
   const mapped = osmData && { ...osmData, roads: [...osmData.roads, ...south.joints] };
   /** Mapped roads to draw on the ground; the highway itself is drawn on its own, and bridges take the place of some. */
   const osm = mapped && {
     ...mapped,
-    roads: [...mapped.roads.filter((r) => !north?.road.isReplaced(r)).flatMap(roadsBesideBridges(spline)).flatMap(highway.onGround), ...highway.roads],
+    roads: [...mapped.roads.filter((r) => !north?.road.isReplaced(r)).flatMap(roadsBesideBridges(spline)).flatMap(highway.onGround).flatMap(junction.onGround), ...highway.roads],
   };
   const allRoads = north ? north.road.withMap(mapped) : mapped;
-  const mapData = allRoads && highway.withMap(allRoads);
+  const mapData = allRoads && junction.withMap(highway.withMap(allRoads));
   /** The river is drawn with its own banks, so its land-cover squares count as wooded bank. */
   const cover = geoLayers?.sampleLandCover;
   const landCover = cover && north
@@ -439,16 +443,18 @@ export function* buildScenerySteps(
 
   /** Buildings, water and side roads: what breaks a footpath. */
   const barriers = new GroundIndex();
-  const line: { x: number; z: number; s: number; clear: number }[] = [];
+  const line: { x: number; z: number; rx: number; rz: number; s: number; clear: number }[] = [];
   const platforms = stations.map((st) => platformZone(st, spline));
   for (let s = Math.ceil(land.startM / 8) * 8; s <= spline.totalLengthM; s += 8) {
     const p = land.sampleAt(s);
     // Middle of the deck, and how much room it and the road below need; stations are three times as wide
     const mid = s < 0 ? 0 : -spline.getTrackCentreAt(s) / 2;
     const inStation = platforms.some((z) => s > z.from - 6 && s < z.to + 6);
-    line.push({ x: p.x + p.rx * mid, z: p.z + p.rz * mid, s, clear: inStation ? 15 : s < 0 ? 8.5 : roadHalfAt(s) + 0.4 });
+    line.push({ x: p.x + p.rx * mid, z: p.z + p.rz * mid, rx: p.rx, rz: p.rz, s, clear: inStation ? 15 : s < 0 ? 8.5 : roadHalfAt(s) + 0.4 });
   }
 
+  /** Half the width that a station takes up with its street entrances, which stand further out past a service lane. */
+  const besideStation = (z: { from: number; to: number }): number => 17 + Math.max(0, kerbAt((z.from + z.to) / 2, 1) - FOUR_LANE_HALF_M);
   const front = frontageData ? buildFrontage(frontageData, yield* planFront(frontageData)) : null;
   yield;
   /** The first line of buildings on both sides, kept clear of everything that is drawn already. */
@@ -460,11 +466,14 @@ export function* buildScenerySteps(
     });
     for (const a of [...(railwayData?.platforms ?? []), ...(railwayData?.buildings ?? [])]) obstacles.addPolygon(a.p, 2);
     for (let s = 0; s < spline.totalLengthM; s += 20) obstacles.addTrackStrip(spline, s, Math.min(spline.totalLengthM, s + 20), ROAD_CENTRE_M, roadHalfAt(s + 10) + 0.2);
-    for (const z of platforms) obstacles.addTrackStrip(spline, z.from - 5, z.to + 5, ROAD_CENTRE_M, 17);
+    for (const z of platforms) obstacles.addTrackStrip(spline, z.from - 5, z.to + 5, ROAD_CENTRE_M, besideStation(z));
     yield;
     return yield* planFrontageSteps({
       spline, data, obstacles, isDrawn: isExcluded,
-      stationHalfAt: (s) => (platforms.some((z) => s > z.from - 5 && s < z.to + 5) ? 17.3 : 0),
+      stationHalfAt: (s) => {
+        const z = platforms.find((q) => s > q.from - 5 && s < q.to + 5);
+        return z ? besideStation(z) + 0.3 : 0;
+      },
       outlines: [...(osmData?.buildings ?? []).map((b) => b[3]), ...(geoLayers?.msBuildings ?? []).map((b) => b[4])],
     });
   }
@@ -500,7 +509,10 @@ export function* buildScenerySteps(
     if (bestD < reach + 45) {
       const w = Math.ceil((reach + 45) / 8);
       for (let i = Math.max(0, best - w); i <= Math.min(line.length - 1, best + w); i++) {
-        if (distanceToPolygon(flat, line[i].x, line[i].z) < line[i].clear) return;
+        const { x, z, rx, rz, s, clear } = line[i];
+        // The lanes beside a flyover reach further out, not alike on both sides
+        const lanes = s < 0 ? 0 : kerbAt(s, (cx - x) * rx + (cz - z) * rz) + 0.4;
+        if (distanceToPolygon(flat, x, z) < (lanes > roadHalfAt(Math.max(0, s)) + 0.4 ? Math.max(clear, lanes) : clear)) return;
       }
     }
     const area = (maxX - minX) * (maxZ - minZ);
@@ -693,6 +705,11 @@ export function* buildScenerySteps(
   for (const b of front?.plan.buildings ?? []) if (!b.mapped) footprints.addPolygon(b.flat, 0.5);
   for (const e of front?.plan.edges ?? []) footprints.addPolyline(e.line, 0.25);
   for (const g of front?.plan.grounds ?? []) footprints.addPolygon(g.quad);
+  for (const t of front?.plan.things ?? []) {
+    if (t.t !== 'hoarding') continue;
+    const { w, ux, uz } = hoardingBoard(t);
+    footprints.addPolyline([t.x - (ux * w) / 2, t.z - (uz * w) / 2, t.x + (ux * w) / 2, t.z + (uz * w) / 2], 1);
+  }
   const isNoted = front?.plan.isFront;
   // Adds its own footprints to the index, so it has to come before the vegetation.
   yield;
@@ -718,7 +735,7 @@ export function* buildScenerySteps(
       centreOffset: ROAD_CENTRE_M, halfWidth: MEDIAN_HALF_M, topY: 0.32, gaps: noMedian,
       isClear: (s) => !noMedian.some((z) => s > z.from - 1 && s < z.to + 1) && clearOfPier(s) && Math.abs(s - STALL.s) > 5 && !platforms.some((z) => s > z.from && s < z.to),
     },
-    fixed: [...blueTrees(spline), ...(front?.plan.trees ?? [])],
+    fixed: [...blueTrees(spline), ...junctionTrees(spline), ...(front?.plan.trees ?? [])],
     isNoted,
     notedGreen: front?.plan.greenAt,
   });

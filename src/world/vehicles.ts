@@ -114,6 +114,7 @@ function getVehicleAssets(): SharedVehicleAssets {
     depthWrite: false,
     blending: THREE.AdditiveBlending,
   });
+  beamMat.visible = false;
 
   const wheelGeo = new THREE.CylinderGeometry(1, 1, 1, 12);
   wheelGeo.rotateZ(Math.PI / 2);
@@ -168,6 +169,8 @@ function getVehicleAssets(): SharedVehicleAssets {
 export function setTrafficHeadlightIntensity(opacity: number): void {
   if (!cachedAssets) return;
   cachedAssets.beamMat.opacity = opacity;
+  // By day there is nothing to see of it, so that it costs no draw call for any vehicle either
+  cachedAssets.beamMat.visible = opacity > 0;
 }
 
 export function disposeSharedVehicleAssets(): void {
@@ -253,36 +256,92 @@ export function createProceduralVehicle(kind: VehicleKind, colorIndex: number): 
   return { group, wheels: [], wheelRadius: parts.wheelRadius, headlightBeam: parts.headlightBeam };
 }
 
+type VehiclePart = 'paint' | 'lamps' | 'shadow' | 'beam';
+
+/** The geometry of one vehicle by material. Without `lit` its lamps are off and part of the paint. */
+function vehicleModel(kind: VehicleKind, colour: number, lit: boolean): Map<VehiclePart, THREE.BufferGeometry> {
+  const shared = getVehicleAssets();
+  const parts = assembleVehicle(kind, colour);
+  parts.group.updateMatrixWorld(true);
+  const one = new GeoBatch();
+  parts.group.traverse((o) => {
+    const mesh = o as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    const mat = mesh.material as THREE.MeshStandardMaterial;
+    const beam = mesh.material === shared.beamMat;
+    const shadow = mesh.material === shared.shadowMat;
+    const part: VehiclePart = beam ? 'beam' : shadow ? 'shadow' : lit && mat.type === 'MeshBasicMaterial' ? 'lamps' : 'paint';
+    if (!beam || lit) one.add(part, mesh.geometry, mesh.matrixWorld, beam || shadow ? 0xffffff : mat.color.getHex());
+    const own = ![shared.wheelGeo, shared.rimGeo, shared.shadowGeo, shared.beamGeo].includes(mesh.geometry as THREE.CylinderGeometry & THREE.PlaneGeometry);
+    if (own) mesh.geometry.dispose();
+  });
+  return one.geometries(true) as Map<VehiclePart, THREE.BufferGeometry>;
+}
+
 /** Vehicles that never move, merged into one painted mesh and one of soft shadows, with lamps off. */
 export function buildParkedVehicles(
   list: ReadonlyArray<{ kind: VehicleKind; colour: number; m: THREE.Matrix4 }>
 ): { group: THREE.Group; dispose: () => void } {
-  const shared = getVehicleAssets();
   const batch = new GeoBatch();
-  const kinds = new Map<string, Map<string, THREE.BufferGeometry>>();
+  const models = new Map<string, Map<VehiclePart, THREE.BufferGeometry>>();
   for (const v of list) {
     const id = `${v.kind}:${v.colour}`;
-    let model = kinds.get(id);
-    if (!model) {
-      const parts = assembleVehicle(v.kind, v.colour);
-      parts.group.updateMatrixWorld(true);
-      const one = new GeoBatch();
-      parts.group.traverse((o) => {
-        const mesh = o as THREE.Mesh;
-        if (!mesh.isMesh || mesh.material === shared.beamMat) return;
-        const shadow = mesh.material === shared.shadowMat;
-        const hex = (mesh.material as THREE.MeshStandardMaterial).color.getHex();
-        one.add(shadow ? 'shadow' : 'paint', mesh.geometry, mesh.matrixWorld, shadow ? 0xffffff : hex);
-        const own = ![shared.wheelGeo, shared.rimGeo, shared.shadowGeo].includes(mesh.geometry as THREE.CylinderGeometry & THREE.PlaneGeometry);
-        if (own) mesh.geometry.dispose();
-      });
-      model = one.geometries(true);
-      kinds.set(id, model);
-    }
+    let model = models.get(id);
+    if (!model) models.set(id, (model = vehicleModel(v.kind, v.colour, false)));
     for (const [key, g] of model) batch.add(key, g, v.m);
   }
-  const group = batch.build({ paint: paintMat, shadow: shared.shadowMat }, ['paint', 'shadow']);
+  const group = batch.build({ paint: paintMat, shadow: getVehicleAssets().shadowMat }, ['paint', 'shadow']);
   return { group, dispose: () => group.children.forEach((o) => (o as THREE.Mesh).geometry.dispose()) };
+}
+
+export interface VehicleFleet {
+  group: THREE.Group;
+  place: (i: number, m: THREE.Matrix4) => void;
+  show: (i: number, on: boolean) => void;
+  dispose: () => void;
+}
+
+/**
+ * Many vehicles in at most four draw calls, each kept once in memory for every look it comes in, and
+ * left out while it is out of sight. Those that are `lit` have lamps and a pool of light ahead.
+ */
+export function buildVehicleFleet(
+  list: ReadonlyArray<{ kind: VehicleKind; colour: number; lit: boolean; m?: THREE.Matrix4 }>
+): VehicleFleet {
+  const shared = getVehicleAssets();
+  const models = new Map<string, Map<VehiclePart, THREE.BufferGeometry>>();
+  const ids = list.map((v) => `${v.kind}:${v.colour}:${v.lit}`);
+  list.forEach((v, i) => void (models.has(ids[i]) || models.set(ids[i], vehicleModel(v.kind, v.colour, v.lit))));
+  const group = new THREE.Group();
+  /** Where each vehicle is in each batch. */
+  const slots: Array<Array<[THREE.BatchedMesh, number]>> = list.map(() => []);
+  const materials: Record<VehiclePart, THREE.Material> = { paint: paintMat, lamps: lampsMat, shadow: shared.shadowMat, beam: shared.beamMat };
+  for (const part of ['paint', 'lamps', 'shadow', 'beam'] as const) {
+    const own = [...models].filter(([, m]) => m.has(part));
+    if (own.length === 0) continue;
+    const size = (f: (g: THREE.BufferGeometry) => number): number => own.reduce((n, [, m]) => n + f(m.get(part)!), 0);
+    const mesh = new THREE.BatchedMesh(list.length, size((g) => g.attributes.position.count), size((g) => g.index!.count), materials[part]);
+    mesh.name = `vehicles-${part}`;
+    mesh.sortObjects = false;
+    mesh.receiveShadow = part === 'paint';
+    // Each vehicle is checked by itself
+    mesh.frustumCulled = false;
+    const kept = new Map(own.map(([id, m]) => {
+      const g = m.get(part)!;
+      if (part === 'shadow' || part === 'beam') g.deleteAttribute('color');
+      return [id, mesh.addGeometry(g)] as const;
+    }));
+    ids.forEach((id, i) => {
+      const geometry = kept.get(id);
+      if (geometry !== undefined) slots[i].push([mesh, mesh.addInstance(geometry)]);
+    });
+    group.add(mesh);
+  }
+  const place = (i: number, m: THREE.Matrix4): void => slots[i].forEach(([mesh, k]) => void mesh.setMatrixAt(k, m));
+  const show = (i: number, on: boolean): void => slots[i].forEach(([mesh, k]) => void mesh.setVisibleAt(k, on));
+  list.forEach((v, i) => v.m && place(i, v.m));
+  for (const m of models.values()) for (const g of m.values()) g.dispose();
+  return { group, place, show, dispose: () => group.children.forEach((o) => (o as THREE.BatchedMesh).dispose()) };
 }
 
 /**

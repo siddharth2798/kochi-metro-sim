@@ -61,26 +61,42 @@ export function hasRoad(s: number): boolean {
 }
 
 /**
- * Where the road goes over the railway on a bridge below the metro: its middle, how far each way it is
- * level, and the length of its ramps. Beside Ernakulam Town; see roadBridges.ts. The track profile in
- * scripts/build-track-data.ts rises to leave room above it. At Kalamassery the highway crosses the railway
- * beside the metro instead; see nh544.ts.
+ * Where the road rises onto a bridge below the metro: its middle, how far each way it is level, the length
+ * of its ramps, and how high it gets. The track profile in scripts/build-track-data.ts rises to leave room.
  */
 export interface RoadBridge {
   mid: number;
   level: number;
   ramp: number;
+  /** Height of the carriageway above the road at ground level. */
+  rise: number;
 }
-export const ROAD_BRIDGES: readonly RoadBridge[] = [
-  { mid: 16048, level: 8, ramp: 130 },
-];
-/** Height of the carriageway on it above the road at ground level. */
+/** Height of the carriageway over the railway. */
 export const BRIDGE_RISE_M = 7.4;
+/**
+ * Over the railway beside Ernakulam Town; see roadBridges.ts. At Kalamassery the highway crosses the railway
+ * beside the metro instead; see nh544.ts.
+ */
+export const RAIL_BRIDGES: readonly RoadBridge[] = [
+  { mid: 16048, level: 8, ramp: 130, rise: BRIDGE_RISE_M },
+];
+/**
+ * The Edappally flyover, which takes NH 544 over NH 66: two decks, one on each side of the metro's piers. It
+ * is as long as the real one; edappallyRoads.ts has the junction below it.
+ */
+export const EDAPPALLY_FLYOVER: RoadBridge = { mid: 10990, level: 75, ramp: 145, rise: 6.2 };
+export const ROAD_BRIDGES: readonly RoadBridge[] = [EDAPPALLY_FLYOVER, ...RAIL_BRIDGES];
+
+const bridgeEnds = (b: RoadBridge): RoadStretch => ({ from: b.mid - b.level - b.ramp, to: b.mid + b.level + b.ramp });
+/** From one foot of the flyover to the other. */
+export const FLYOVER_STRETCH: RoadStretch = bridgeEnds(EDAPPALLY_FLYOVER);
+/** On the flyover the kerb stands closer to the lanes. */
+export const FLYOVER_HALF_M = 9.9;
 
 /** Height of the road above ground level: 0 but for the bridges. */
 export function roadRiseAt(s: number): number {
   const b = ROAD_BRIDGES.find((q) => Math.abs(s - q.mid) < q.level + q.ramp);
-  return b ? BRIDGE_RISE_M * (1 - smoothstep(0, 1, (Math.abs(s - b.mid) - b.level) / b.ramp)) : 0;
+  return b ? b.rise * (1 - smoothstep(0, 1, (Math.abs(s - b.mid) - b.level) / b.ramp)) : 0;
 }
 
 /** Whether the road stands on a bridge or its ramps, with parapets for kerbs and no footpath beside it. */
@@ -90,10 +106,31 @@ export function onRoadBridge(s: number): boolean {
 
 /** From the middle of the road to its kerb. */
 export function roadHalfAt(s: number): number {
+  if (s > FLYOVER_STRETCH.from && s < FLYOVER_STRETCH.to) {
+    const t = smoothstep(0, 1, Math.min(s - FLYOVER_STRETCH.from, FLYOVER_STRETCH.to - s) / TAPER_M);
+    return FOUR_LANE_HALF_M + (FLYOVER_HALF_M - FOUR_LANE_HALF_M) * t;
+  }
   const z = TWO_LANE.find((r) => s >= r.from && s <= r.to);
   if (!z) return FOUR_LANE_HALF_M;
   const t = smoothstep(0, 1, Math.min(s - z.from, z.to - s) / TAPER_M);
   return FOUR_LANE_HALF_M + (TWO_LANE_HALF_M - FOUR_LANE_HALF_M) * t;
+}
+
+/** Lanes at ground level leave the road for the junction below the Edappally flyover, and come back to it. */
+export const SERVICE_STRETCH: RoadStretch = { from: 10735, to: 11245 };
+/** The outer kerb of those lanes, from the middle of the road: [distance along the line, metres out]. */
+const SERVICE_KERB: Record<'left' | 'right', ReadonlyArray<readonly [number, number]>> = {
+  left: [[SERVICE_STRETCH.from, FOUR_LANE_HALF_M], [10772, 15.2], [11205, 15.2], [SERVICE_STRETCH.to, FOUR_LANE_HALF_M]],
+  right: [[SERVICE_STRETCH.from, FOUR_LANE_HALF_M], [10772, 15.2], [10850, 15.2], [10888, 20.6], [11035, 20.6], [11085, 15.2], [11205, 15.2], [SERVICE_STRETCH.to, FOUR_LANE_HALF_M]],
+};
+
+/** From the middle of the road to the outermost kerb on one side (1 right, -1 left): the road's, or a service lane's. */
+export function kerbAt(s: number, side: number): number {
+  if (s <= SERVICE_STRETCH.from || s >= SERVICE_STRETCH.to) return roadHalfAt(s);
+  const line = SERVICE_KERB[side < 0 ? 'left' : 'right'];
+  const i = line.findIndex(([at]) => at >= s);
+  const [[a, p], [b, q]] = [line[i - 1], line[i]];
+  return p + (q - p) * smoothstep(0, 1, (s - a) / (b - a));
 }
 
 /** The stretches where traffic runs into one lane. Beside Aluva's side road it is on the highway, with two. */

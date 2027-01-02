@@ -9,7 +9,7 @@ import type { TrackSpline } from '../sim/spline';
 import type { StationData, WeatherMode } from '../types';
 import { SOUTH_TURN, TRUSS_BRIDGE, platformZone } from './corridor';
 import { GeoBatch, at, canvasTexture, frameAt, ribbonSteps, seededRandom, type PathLike, type Profile } from './geoKit';
-import { MEDIAN_HALF_M, NO_ROAD, ROAD_BRIDGES, hasRoad, onRoadBridge, roadHalfAt, type RoadBridge } from './roadPlan';
+import { MEDIAN_HALF_M, NO_ROAD, RAIL_BRIDGES, SERVICE_STRETCH, hasRoad, onRoadBridge, roadHalfAt, type RoadBridge } from './roadPlan';
 import { BRIDGE_COLUMNS, BRIDGE_DEPTH_M, COLUMN_RIGHT_M, PARAPET_M, bridgeRoad } from './roadBridges';
 import { OVERBRIDGE, OVERBRIDGE_PIERS, overbridge } from './southRoad';
 import { byWeather, mix, rainOf } from '../sim/weather';
@@ -354,8 +354,11 @@ export interface StreetOptions {
 
 export function buildStreetscape(spline: TrackSpline, stations: StationData[], opts: StreetOptions = {}): Streetscape {
   const roadHalf = opts.roadHalf === undefined ? roadHalfAt : (): number => opts.roadHalf!;
-  /** Whether there is a street at ground level; the Blue Line's leaves it, or goes over a bridge, to pass the railway. */
-  const isStreet = opts.roadHalf === undefined ? (s: number): boolean => hasRoad(s) && !onRoadBridge(s) : (): boolean => true;
+  /**
+   * Whether there is a street at ground level with its kerbs beside it. The Blue Line's leaves it, or goes over
+   * a bridge, to pass the railway; the junction at Edappally has kerbs of its own.
+   */
+  const isStreet = opts.roadHalf === undefined ? (s: number): boolean => hasRoad(s) && !onRoadBridge(s) && (s < SERVICE_STRETCH.from || s > SERVICE_STRETCH.to) : (): boolean => true;
   const ground = opts.heightAt ?? (() => 0);
   const atlas = makeAtlas();
   const kerbTex = canvasTexture(32, 64, (ctx) => {
@@ -723,7 +726,7 @@ export function buildStreetscape(spline: TrackSpline, stations: StationData[], o
   const pieces = opts.plain ? [] : [
     { g: southTurn(), mid: (SOUTH_TURN.from + SOUTH_TURN.to) / 2 },
     { g: railwayOverbridge(), mid: (NO_ROAD.from + NO_ROAD.to) / 2 },
-    ...ROAD_BRIDGES.map((q, i) => ({ g: bridgeBelowMetro(q, BRIDGE_COLUMNS[i]), mid: q.mid })),
+    ...RAIL_BRIDGES.map((q, i) => ({ g: bridgeBelowMetro(q, BRIDGE_COLUMNS[i]), mid: q.mid })),
     { g: bridgeSurroundings(), mid: (TRUSS_BRIDGE.from + TRUSS_BRIDGE.to) / 2 },
   ];
   pieces.forEach((p) => group.add(p.g));

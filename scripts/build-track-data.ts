@@ -477,13 +477,18 @@ function main(): void {
   }
 
   // At Kalamassery (HMT Road) and beside Ernakulam Town (ROAD_BRIDGES in src/world/roadPlan.ts) a road
-  // goes over the railway on a bridge below the line, which stays high enough above it for buses.
-  const overRoadBridgeY = 14.6;
-  for (const b of [{ up: 6880, from: 7140, to: 7235, down: 7620 }, { up: 15865, from: 16030, to: 16080, down: 16440 }]) {
+  // goes over the railway on a bridge below the line, which stays high enough above it for buses. At
+  // Edappally the road's own flyover over NH 66 passes below the concourse, so the whole station is higher.
+  const overRoads = [
+    { y: 14.6, up: 6880, from: 7140, to: 7235, down: 7620 },
+    { y: 17.5, up: 10180, from: 10725, to: 10890, down: 11460 },
+    { y: 14.6, up: 15865, from: 16030, to: 16080, down: 16440 },
+  ];
+  for (const b of overRoads) {
     for (let i = 0; i < samples.length; i++) {
       const { s } = samples[i];
       const w = smooth01((s - b.up) / (b.from - b.up)) * (1 - smooth01((s - b.to) / (b.down - b.to)));
-      ySmooth[i] += (overRoadBridgeY - ySmooth[i]) * w;
+      ySmooth[i] += (b.y - ySmooth[i]) * w;
     }
   }
 

@@ -117,9 +117,10 @@ export const PIER_SPACING_M = 25;
  * Where a pier of that grid really stands, or null for none. Over the Vyttila flyover the line has one
  * longer span, so that no pier comes down through the flyover's deck. North of Ernakulam Junction one
  * pier stands 12 m early, between two sidings that cross below the line. At Kalamassery and beside
- * Ernakulam Town one stands a few metres early, before the first track of the railway.
+ * Ernakulam Town one stands a few metres early, before the first track of the railway, and at Edappally one
+ * before the carriageways of NH 66.
  */
-const MOVED_PIERS = new Map([[22512, 22499], [19312, 19300], [7187, 7181], [16037, 16034]]);
+const MOVED_PIERS = new Map([[10937, 10930.5], [22512, 22499], [19312, 19300], [7187, 7181], [16037, 16034]]);
 export function pierAt(s: number): number | null {
   return s === 22487 ? null : MOVED_PIERS.get(s) ?? s;
 }

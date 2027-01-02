@@ -8,7 +8,7 @@ import { mix } from '../sim/weather';
 import { asphalt } from './asphalt';
 import { canvasTexture, ribbonSteps, seededRandom } from './geoKit';
 import { heightCanvasToNormalMap } from './pbrTextures';
-import { FOUR_LANE_HALF_M, INNER_LANE_M, LANES_FROM_M, LANE_M, ROAD_CENTRE_M, ROAD_GAPS, TWO_LANE, hasRoad, isTwoLane, roadHalfAt, roadRiseAt } from './roadPlan';
+import { FLYOVER_STRETCH, FOUR_LANE_HALF_M, INNER_LANE_M, LANES_FROM_M, LANE_M, MEDIAN_HALF_M, ROAD_CENTRE_M, ROAD_GAPS, TWO_LANE, hasRoad, isTwoLane, roadHalfAt, roadRiseAt } from './roadPlan';
 
 /** One tile: the full width of the four-lane road by one dash and gap of its lane line. */
 const TILE_W_M = FOUR_LANE_HALF_M * 2;
@@ -72,28 +72,35 @@ export function createRoadSurface(spline: TrackSpline): RoadSurface {
   });
 
   function build(from: number, to: number): THREE.Mesh[] {
-    const cuts = [from, ...[...TWO_LANE, ...ROAD_GAPS].flatMap((z) => [z.from, z.to]).filter((s) => s > from && s < to).sort((a, b) => a - b), to];
+    const cuts = [from, ...[...TWO_LANE, ...ROAD_GAPS, FLYOVER_STRETCH].flatMap((z) => [z.from, z.to]).filter((s) => s > from && s < to).sort((a, b) => a - b), to];
     const v0 = Math.floor(from / TILE_L_M) * TILE_L_M;
     return cuts.slice(0, -1).map((a, i) => [a, cuts[i + 1]]).filter(([a, b]) => hasRoad((a + b) / 2)).map(([a, b]) => {
       const pos: number[] = [];
       const uv: number[] = [];
       const idx: number[] = [];
-      ribbonSteps(spline, a, b, 8).forEach((s, n) => {
+      // Each way has a deck of its own on the flyover, with the metro's piers in the gap between them
+      const mid = (a + b) / 2;
+      const split = mid > FLYOVER_STRETCH.from && mid < FLYOVER_STRETCH.to;
+      const strips = (half: number): Array<[number, number]> => (split ? [[-half, -MEDIAN_HALF_M], [MEDIAN_HALF_M, half]] : [[-half, half]]);
+      const row = strips(1).length * 2;
+      ribbonSteps(spline, a, b, split ? 5 : 8).forEach((s, n) => {
         const p = spline.sampleAt(s);
-        const half = roadHalfAt(s);
-        for (const r of [-half, half]) {
-          const right = ROAD_CENTRE_M + r;
-          pos.push(p.x + p.rx * right, Y + roadRiseAt(s), p.z + p.rz * right);
-          uv.push(0.5 + r / TILE_W_M, (s - v0) / TILE_L_M);
-        }
-        if (n > 0) idx.push(n * 2 - 2, n * 2 + 1, n * 2, n * 2 - 2, n * 2 - 1, n * 2 + 1);
+        strips(roadHalfAt(s)).forEach((strip, k) => {
+          for (const r of strip) {
+            const right = ROAD_CENTRE_M + r;
+            pos.push(p.x + p.rx * right, Y + roadRiseAt(s), p.z + p.rz * right);
+            uv.push(0.5 + r / TILE_W_M, (s - v0) / TILE_L_M);
+          }
+          const i = n * row + k * 2;
+          if (n > 0) idx.push(i - row, i + 1, i, i - row, i - row + 1, i + 1);
+        });
       });
       const geo = new THREE.BufferGeometry();
       geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
       geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
       geo.setIndex(idx);
       geo.computeVertexNormals();
-      const mesh = new THREE.Mesh(geo, mats[isTwoLane((a + b) / 2) ? 0 : 1]);
+      const mesh = new THREE.Mesh(geo, mats[isTwoLane(mid) ? 0 : 1]);
       mesh.receiveShadow = true;
       return mesh;
     });

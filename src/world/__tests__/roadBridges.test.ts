@@ -6,7 +6,7 @@ import type { StationData, TrackData } from '../../types';
 import { platformZone } from '../corridor';
 import type { RailwayData } from '../railway';
 import { BRIDGE_COLUMNS, BRIDGE_DEPTH_M, COLUMN_RIGHT_M, PARAPET_M, bridgeCeiling, roadsBesideBridges } from '../roadBridges';
-import { INNER_LANE_M, LANE_M, ROAD_BRIDGES, ROAD_CENTRE_M, hasRoad, onRoadBridge, roadHalfAt, roadRiseAt } from '../roadPlan';
+import { INNER_LANE_M, LANE_M, RAIL_BRIDGES, ROAD_BRIDGES, ROAD_CENTRE_M, hasRoad, onRoadBridge, roadHalfAt, roadRiseAt } from '../roadPlan';
 import type { OsmCorridorData } from '../scenery';
 import { STALL } from '../teaStall';
 import { GIRDER_BOTTOM, clearOfPier } from '../trackShapes';
@@ -28,7 +28,7 @@ function toLine(f: readonly number[], x: number, z: number): number {
   return best;
 }
 const reach = 700;
-const near = ROAD_BRIDGES.map(({ mid }) => {
+const near = RAIL_BRIDGES.map(({ mid }) => {
   const c = blue.sampleAt(mid);
   return rails.filter((l) => toLine(l.p, c.x, c.z) < reach);
 });
@@ -81,7 +81,7 @@ describe('road bridges over the railway', () => {
   });
 
   it('start and end at ground level, clear of stations and the tea stall, without a step', () => {
-    for (const { mid, level, ramp } of ROAD_BRIDGES) {
+    for (const { mid, level, ramp } of RAIL_BRIDGES) {
       const [from, to] = [mid - level - ramp, mid + level + ramp];
       expect(roadRiseAt(from)).toBe(0);
       expect(roadRiseAt(to)).toBe(0);
@@ -105,7 +105,7 @@ describe('road bridges over the railway', () => {
 
   it('stand on columns clear of the tracks, the lanes of side streets and the piers of the metro', () => {
     const cut = osm.roads.flatMap(roadsBesideBridges(blue));
-    ROAD_BRIDGES.forEach((_, i) => {
+    RAIL_BRIDGES.forEach((_, i) => {
       for (const [side, list] of [[-1, BRIDGE_COLUMNS[i].left], [1, BRIDGE_COLUMNS[i].right]] as const) {
         for (const s of list) {
           expect(roadRiseAt(s), `column at ${s}`).toBeGreaterThan(4.6);
@@ -119,7 +119,7 @@ describe('road bridges over the railway', () => {
 
   it('keep the piers of the metro off the tracks', () => {
     const piers = pierSpots(blue, stations);
-    ROAD_BRIDGES.forEach(({ mid }, i) => {
+    RAIL_BRIDGES.forEach(({ mid }, i) => {
       for (const { s } of piers.filter((p) => Math.abs(p.s - mid) < 150)) {
         expect(toRail(i, ...at(s, -blue.getTrackCentreAt(s) / 2)), `pier at ${s}`).toBeGreaterThan(TRACK_M + 0.95 - 0.5);
         expect(clearOfPier(s)).toBe(false);
@@ -143,20 +143,20 @@ describe('road bridges over the railway', () => {
         const n = Math.ceil(Math.hypot(r[3][k + 2] - r[3][k], r[3][k + 3] - r[3][k + 1]) / 2) || 1;
         for (let j = 0; j <= n; j++) {
           const [x, z] = [r[3][k] + ((r[3][k + 2] - r[3][k]) * j) / n, r[3][k + 1] + ((r[3][k + 3] - r[3][k + 1]) * j) / n];
-          const c = blue.sampleAt(ROAD_BRIDGES[i].mid);
+          const c = blue.sampleAt(RAIL_BRIDGES[i].mid);
           if (Math.hypot(x - c.x, z - c.z) < 200 && toRail(i, x, z) < 1) return true;
         }
       }
       return false;
     };
-    ROAD_BRIDGES.forEach((_, i) => {
+    RAIL_BRIDGES.forEach((_, i) => {
       expect(osm.roads.some((r) => reached(r, i))).toBe(true);
       expect(left.filter((r) => reached(r, i)).map((r) => [r[0], r[1]])).toEqual([]);
     });
   });
 
   it('hold the railway\'s wires below them, and only there', () => {
-    for (const { mid } of ROAD_BRIDGES) {
+    for (const { mid } of RAIL_BRIDGES) {
       expect(bridgeCeiling(mid, 0)).toBeLessThan(roadRiseAt(mid) - BRIDGE_DEPTH_M + 0.14);
       // Contact wire at 6.17 m is drawn in, but never onto a locomotive's roof at 4.6 m
       expect(bridgeCeiling(mid, 0) - 0.2).toBeGreaterThan(5.6);
@@ -164,6 +164,6 @@ describe('road bridges over the railway', () => {
     }
     expect(bridgeCeiling(12000, 0)).toBe(Infinity);
     expect(onRoadBridge(12000)).toBe(false);
-    expect(INNER_LANE_M + LANE_M + 1.53).toBeLessThan(roadHalfAt(ROAD_BRIDGES[0].mid) + PARAPET_M);
+    expect(INNER_LANE_M + LANE_M + 1.53).toBeLessThan(roadHalfAt(RAIL_BRIDGES[0].mid) + PARAPET_M);
   });
 });

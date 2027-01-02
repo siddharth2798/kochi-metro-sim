@@ -30,7 +30,7 @@ import { createSceneRig } from './world/scene';
 import { playerTrain } from './sim/describer';
 import { serviceAt, type ServiceState } from './sim/service';
 import { buildViaduct } from './world/viaduct';
-import { buildStationsSteps } from './world/stations';
+import { HALL_OUT_M, buildStationsSteps } from './world/stations';
 import { breathe, finishShadersSteps, graphicsCaughtUp, inSlices, uploadTexturesSteps } from './world/steps';
 import { buildMuttomDepotSteps } from './world/depot';
 import { ClearView } from './world/clearView';
@@ -61,6 +61,8 @@ import { TouchControls } from './ui/touchControls';
 import { PHONE, PhoneStage, viewPoint, viewSize } from './phone';
 import { inFront, SteadyFrames } from './world/steadyFrames';
 import { buildHighway } from './world/nh544';
+import { buildJunction } from './world/edappallyRoads';
+import { kerbAt } from './world/roadPlan';
 import { buildNorthRoad, loadNorthData } from './world/northRoad';
 import { buildPeriyar } from './world/periyar';
 import { buildApproachPlanes, type ApproachPlanesSystem } from './world/approachPlanes';
@@ -373,7 +375,7 @@ export async function startGame(home: Home): Promise<void> {
   const periyar = northRoad ? buildPeriyar(northRoad, forwardSpline, osmData) : null;
   await breathe();
   const roadData = northRoad ? northRoad.withMap(osmData) : osmData;
-  const mapData = roadData && buildHighway(forwardSpline).withMap(roadData);
+  const mapData = roadData && buildJunction(forwardSpline).withMap(buildHighway(forwardSpline).withMap(roadData));
   const pinkGround = buildPinkGround(blueDistance(forwardSpline));
   const airOpenings = groundOpenings(airLine);
   const airGroundPts = Array.from({ length: Math.ceil(airLine.endC / 40) + 1 }, (_, i) => {
@@ -432,7 +434,10 @@ export async function startGame(home: Home): Promise<void> {
   await breathe();
   const pinkViaduct = buildPinkViaduct(pinkLine, forwardSpline, pinkStations, viaduct.materials);
   await reached(0.1);
-  const stations3d = await sliced(0.2, buildStationsSteps(forwardSpline, allStations));
+  const stations3d = await sliced(0.2, buildStationsSteps(forwardSpline, allStations, {
+    // Past the lanes beside the flyover at Edappally
+    hallOut: (s, side) => Math.max(HALL_OUT_M, kerbAt(s, side) + 2.4),
+  }));
   const pinkStations3d = await sliced(0.24, buildStationsSteps(pinkLine.axis.spline, pinkStations, {
     groundAt: (s) => pinkGroundAt(pinkLine.axis.cAt(s)),
     ends: { up: pinkStations[pinkStations.length - 1], down: pinkLine.axis.stations[0] },

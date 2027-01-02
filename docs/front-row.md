@@ -40,7 +40,8 @@ On the airport line, they are metres from Aluva, seen when driving to the airpor
 - **edges:** walls, fences, hedges and gates, with height `h`.
 - **grounds:** paving, tiles, soil, grass, wild growth or parking between the footpath and the buildings.
 - **trees:** kind `t` and height `h`; `n` of them between `a` and `b`.
-- **things:** hoardings, masts, bus shelters, transformers and waiting autos.
+- **things:** hoardings, masts, bus shelters, transformers and waiting autos. A hoarding needs clear ground for its
+  whole board, so one that would cut into a building is left out.
 
 ## Rules
 

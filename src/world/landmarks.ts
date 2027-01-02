@@ -6,6 +6,8 @@
 // malls.ts are redrawn in code to resemble the real ones.
 
 import * as THREE from 'three';
+import { buildEdappallyJunction } from './edappallyJunction';
+import { junctionZones } from './edappallyRoads';
 import { ROAD_CENTRE_M, roadHalfAt } from './roadPlan';
 import type { WeatherMode } from '../types';
 import { buildMalls, mallZones } from './malls';
@@ -320,6 +322,7 @@ export function getLandmarkExclusionZones(spline: TrackSpline): Array<{ x: numbe
     ...brandZones(),
     ...blueZones(spline),
     ...flyoverZones(),
+    ...junctionZones(spline),
     ...aluvaZones(spline),
   ];
 }
@@ -537,12 +540,14 @@ export function buildCorridorLandmarks(
   // The other named places: Aluva to CUSAT, Panampilly Nagar, GCDA with Samridhi, and the Vyttila flyover
   const blue = buildBlueSites(spline);
   const flyover = buildVyttilaFlyover();
-  group.add(...blue.groups, ...flyover.groups);
+  // The junction of NH 66 and NH 544 with its own flyover
+  const edappally = buildEdappallyJunction(spline);
+  group.add(...blue.groups, ...flyover.groups, ...edappally.groups);
 
   // =========================================================================
-  // #7 Edappally: NH 66 / NH 544 Interchange (s = 10920m)
+  // #7 Edappally: signs before the junction of NH 66 and NH 544 (s = 10940m)
   // =========================================================================
-  addHighwayBoard(10925, 1, 'NH 544  EDAPPALLY');
+  addHighwayBoard(10712, 1, 'NH 544  EDAPPALLY');
 
   // =========================================================================
   // #8 Changampuzha Park & Cultural Complex (s = 12160m, west/right)
@@ -833,6 +838,7 @@ export function buildCorridorLandmarks(
     brands.setWeather(mode, wet);
     blue.setWeather(mode, wet);
     flyover.setWeather(mode, wet);
+    edappally.setWeather(mode, wet);
     aluva.setWeather(mode, wet);
     jlnRound.setWeather(mode, wet);
     for (const g of glowMaterials) {
@@ -863,6 +869,7 @@ export function buildCorridorLandmarks(
     jlnRound.update(eye);
     blue.update(elapsedSec);
     flyover.update(elapsedSec, eye);
+    edappally.update(elapsedSec, eye);
     // Aviation red obstruction beacon pulse
     const pulse = 0.55 + 0.45 * Math.sin(elapsedSec * 4.2);
     beaconMat.color.setRGB(pulse > 0.7 ? 1 : 0.35, 0.08, 0.08);
@@ -876,6 +883,7 @@ export function buildCorridorLandmarks(
     brands.dispose();
     blue.dispose();
     flyover.dispose();
+    edappally.dispose();
     aluva.dispose();
     geos.forEach((g) => g.dispose());
     mats.forEach((m) => m.dispose());

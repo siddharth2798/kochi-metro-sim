@@ -8,7 +8,7 @@
  * throw shadows, and `trim` for thin and pierced parts, which do not. Boards go into a third.
  */
 import * as THREE from 'three';
-import { BALCONY_M, type FrontBuilding, type FrontEdge, type FrontGround, type FrontThing } from './frontagePlan';
+import { BALCONY_M, hoardingBoard, type FrontBuilding, type FrontEdge, type FrontGround, type FrontThing } from './frontagePlan';
 import { AD_COUNT, FRONT_LAYER, FRONT_REPEAT, boardText, type LayerName, type Lettering } from './frontageTextures';
 import { seededRandom } from './vegRandom';
 
@@ -852,11 +852,10 @@ export function buildFrontThing(out: FrontBatches, p: FrontThing): void {
   // +z of the frame looks at the road
   const f: Face = { x: p.x, z: p.z, ux: Math.cos(p.yaw), uz: -Math.sin(p.yaw), len: 1, toRoad: 1 };
   if (p.t === 'hoarding') {
-    const w = Math.max(1.2, Math.min(16, p.w));
+    const { w, ux, uz } = hoardingBoard(p);
     const tall = Math.max(1, Math.min(8, p.h));
     // Turned towards the traffic, as they stand here
-    const turn = p.yaw - p.side * 0.5;
-    const t: Face = { ...f, ux: Math.cos(turn), uz: -Math.sin(turn) };
+    const t: Face = { ...f, ux, uz };
     const foot = w < 3 ? 1.6 : 4.6;
     adBoard(out, t, -w / 2, w / 2, foot, foot + tall, 0, p.seed, 0);
     const back: Face = { x: p.x, z: p.z, ux: -t.ux, uz: -t.uz, len: 1, toRoad: 0 };

@@ -10,7 +10,7 @@
 import type { TrackSpline } from '../sim/spline';
 import { createFootprintIndex, type FootprintIndex } from './footprints';
 import { PARAPET_M } from './roadBridges';
-import { ROAD_CENTRE_M, onRoadBridge, roadHalfAt } from './roadPlan';
+import { ROAD_CENTRE_M, kerbAt, onRoadBridge, roadHalfAt } from './roadPlan';
 import { CROWN_R, type FixedPlant, type PlantKind } from './vegPlacement';
 import { hashCell } from './vegRandom';
 
@@ -234,6 +234,14 @@ function quadClear(index: FootprintIndex, q: readonly number[], margin: number):
   return true;
 }
 
+/** Hoardings are turned this far from the road towards the traffic, in radians. */
+const HOARDING_TURN = 0.5;
+/** The board of a hoarding: its width, and the way along it as seen from the front. */
+export function hoardingBoard(p: { side: number; yaw: number; w: number }): { w: number; ux: number; uz: number } {
+  const turn = p.yaw - p.side * HOARDING_TURN;
+  return { w: Math.max(1.2, Math.min(16, p.w)), ux: Math.cos(turn), uz: -Math.sin(turn) };
+}
+
 /** What each noted tree is drawn as: the plant, its height at scale 1, and how slender it is. */
 const TREES: Record<string, { kind: PlantKind; tall: number; slim: number }> = {
   rain: { kind: 'rainTree', tall: 13.5, slim: 1 },
@@ -263,7 +271,7 @@ export function planFrontage(src: FrontageSource): FrontagePlan {
 /** The same, yielding often enough that it can run between frames. */
 export function* planFrontageSteps(src: FrontageSource): Generator<void, FrontagePlan> {
   const { spline, data, obstacles } = src;
-  const { centre, halfAt }: NonNullable<FrontageSource['road']> = src.road ?? { centre: ROAD_CENTRE_M, halfAt: roadHalfAt };
+  const { centre, halfAt }: NonNullable<FrontageSource['road']> = src.road ?? { centre: ROAD_CENTRE_M, halfAt: kerbAt };
   const path = src.road?.path ?? FOOTPATH_M;
   const end = spline.totalLengthM;
   const clampS = (s: number): number => Math.max(0, Math.min(end, s));
@@ -672,14 +680,25 @@ export function* planFrontageSteps(src: FrontageSource): Generator<void, Frontag
     const w = note.w ?? 4;
     const pad = note.t === 'hoarding' ? Math.min(1, w / 6) : 0.6;
     let placed = false;
+    const yaw = Math.atan2(-side * p.rx, -side * p.rz);
+    /** A board is turned towards the traffic, and no end of it may reach into a building. */
+    const hitsBuilding = (x: number, z: number): boolean => {
+      if (note.t !== 'hoarding') return false;
+      const board = hoardingBoard({ side, yaw, w });
+      for (const u of [-1, -0.5, 0, 0.5, 1]) {
+        const [bx, bz] = [x + (board.ux * u * board.w) / 2, z + (board.uz * u * board.w) / 2];
+        if (built.isBlocked(bx, bz, 0.4) || solid.isBlocked(bx, bz, 0.4)) return true;
+      }
+      return false;
+    };
     // A few metres along or across, clear of the building that it was seen against
     for (const along of [0, -3, 3, -6, 6]) {
       for (const r of [note.r, note.r + 2, note.r - 2, note.r - 5, note.r + 5, low]) {
         if (placed) break;
         const [x, z] = spot(note.s + along, side, Math.max(low, r));
-        if (obstacles.isBlocked(x, z, pad) || solid.isBlocked(x, z, pad)) continue;
+        if (obstacles.isBlocked(x, z, pad) || solid.isBlocked(x, z, pad) || hitsBuilding(x, z)) continue;
         things.push({
-          s: clampS(note.s), side, t: note.t, x, z, yaw: Math.atan2(-side * p.rx, -side * p.rz), w, h: note.h ?? 3,
+          s: clampS(note.s), side, t: note.t, x, z, yaw, w, h: note.h ?? 3,
           seed: hashCell(Math.round(note.s), side, 31),
         });
         placed = true;

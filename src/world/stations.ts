@@ -564,6 +564,8 @@ const CONCOURSE_FLOOR_M = 5.9;
 const TUBES_IN_M = 0.9;
 /** Half the width of the piers under a station, which stand in the median of the road. */
 export const STATION_PIER_HALF_M = 1.1;
+/** From the middle of the line to that of a street entrance, which stands on the footpath. */
+export const HALL_OUT_M = 13.4;
 /** Ceiling of the underground stations: over the platforms, and over the tracks. */
 export const STATION_CEILING = { side: 5.6, middle: 6.3, middleHalf: 4.7 } as const;
 
@@ -586,6 +588,8 @@ export function* buildStationsSteps(
     groundAt?: (s: number) => number;
     /** A station with another road passing under its middle: no columns there, and the street entrances moved out. */
     openBelow?: { code: string; hallShift: number };
+    /** How far from the middle of the line the street entrances stand, where the usual place is not free. */
+    hallOut?: (s: number, side: 1 | -1) => number;
     /** Where trains go from here, forwards (`up`) and back, if not to the first and last of `stations`. */
     ends?: { up: StationData; down: StationData };
     /** Stations in a tunnel: no roof, no building and no columns down to a street. */
@@ -1182,11 +1186,12 @@ export function* buildStationsSteps(
       const limit = open ? 27 : undefined;
       const hallS = mid + side * (16 + (open?.hallShift ?? 0));
       const back = turned ? -1 : 1;
+      const out = opts.hallOut?.(hallS, side) ?? HALL_OUT_M;
       const lobbyS = hallS - back * (hallRun(y - CONCOURSE_FLOOR_M, limit) - 4);
       // From just above the pavement to the floor of the concourse
       const rise = spline.sampleAt(hallS).y - (opts.groundAt?.(lobbyS) ?? 0) - CONCOURSE_FLOOR_M - 0.26;
-      const hall = frameAt(spline, hallS, centre(mid) + side * 13.4, -CONCOURSE_FLOOR_M, turned ? Math.PI : 0).multiply(at(0, 0, -6.4));
-      addStreetHall(shell, detail, moving, hall, { rise, inward: (-side * back) as 1 | -1, reach: 13.4 - cw, limit });
+      const hall = frameAt(spline, hallS, centre(mid) + side * out, -CONCOURSE_FLOOR_M, turned ? Math.PI : 0).multiply(at(0, 0, -6.4));
+      addStreetHall(shell, detail, moving, hall, { rise, inward: (-side * back) as 1 | -1, reach: out - cw, limit });
       const front = hallExtent(rise, limit)[1];
       detail.add('sign', quads.entry, hall.clone().multiply(at(0, 2.62 - rise, front - 0.55)));
     }
