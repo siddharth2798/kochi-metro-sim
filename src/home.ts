@@ -264,7 +264,7 @@ export async function openHome(): Promise<void> {
     if (asks && (home.linked || !home.progress.isNew)) void askCookies((notice) => home.launch.addStrip(notice));
     if (!home.linked) {
       const first = asks ? (page: HTMLElement) => askCookies((notice) => page.append(notice)) : undefined;
-      const story = home.progress.isNew ? new FirstStory(document.getElementById('ui-root') as HTMLElement, () => home.firstDrive(), first) : null;
+      const story = home.progress.isNew ? new FirstStory(document.getElementById('ui-root') as HTMLElement, () => home.firstDrive(), () => home.progress.leaveFirstDrive(), first) : null;
       await Promise.race([story?.ready ?? home.launch.backdrop.ready, new Promise((r) => window.setTimeout(r, PICTURE_WAIT_MS))]);
       if (!home.waiting) {
         loader.lift();

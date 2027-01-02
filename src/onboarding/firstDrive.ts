@@ -5,6 +5,7 @@ import { KeyTrap } from '../ui/challengeKit';
 import { LATHA, TICK, button, esc, icon, keyRow, keycap } from '../ui/kit';
 import { Coach, MORE, RETRY_M, TOUR, lessonFor, type DriveView, type Phase, type TourCard } from './coach';
 import { placeCard, type Box } from './placeCard';
+import { tryWords } from './rewind';
 
 export type Spot = TourCard['spot'] | 'board';
 
@@ -12,10 +13,15 @@ export interface FirstDriveHost {
   /** Where a part of the screen is, or null while it is out of sight. */
   boxOf: (spot: Spot) => Box | null;
   shutDoors: () => void;
-  /** Puts the train back, RETRY_M before the stop. */
+  /** Takes the train back to RETRY_M before the stop, and calls `backAgain` once it is there. */
   retry: (leg: 1 | 2) => void;
+  /** Ends the first drive and goes to the first screen. */
+  skip: () => void;
   click: () => void;
 }
+
+/** How long the yellow line stays after a way back. */
+const NOTE_MS = 5000;
 
 export class FirstDrive {
   /** A first drive is on. */
@@ -24,6 +30,11 @@ export class FirstDrive {
   private readonly root = document.createElement('div');
   private readonly ring: HTMLElement;
   private readonly card: HTMLElement;
+  private readonly back: HTMLElement;
+  private readonly note: HTMLElement;
+  private noteUntil = 0;
+  /** Tries at the stop of each leg. */
+  private tries = { 1: 1, 2: 1 };
   private leg: 1 | 2 = 1;
   private shown = '';
   private said = '';
@@ -33,9 +44,12 @@ export class FirstDrive {
   constructor(container: HTMLElement, private readonly host: FirstDriveHost) {
     this.root.id = 'first-drive';
     this.root.hidden = true;
-    this.root.innerHTML = '<div class="fd-ring" aria-hidden="true"></div><div class="fd-card" role="dialog" aria-live="polite"></div>';
+    this.root.innerHTML = '<div class="fd-ring" aria-hidden="true"></div><div class="fd-card" role="dialog" aria-live="polite"></div>' +
+      '<div class="fd-back" hidden><i aria-hidden="true"></i><b></b><span></span></div><div class="fd-note" role="status" hidden></div>';
     this.ring = this.root.querySelector('.fd-ring')!;
     this.card = this.root.querySelector('.fd-card')!;
+    this.back = this.root.querySelector('.fd-back')!;
+    this.note = this.root.querySelector('.fd-note')!;
     this.card.addEventListener('click', (e) => {
       const what = (e.target as HTMLElement).closest<HTMLElement>('[data-do]')?.dataset.do;
       if (what) this.press(what);
@@ -63,12 +77,42 @@ export class FirstDrive {
     this.leg = 1;
     this.shown = '';
     this.said = '';
+    this.tries = { 1: 1, 2: 1 };
+    this.clearBack();
   }
 
   stop(): void {
     this.on = false;
+    this.clearBack();
     this.root.hidden = true;
     this.keys.set(false);
+  }
+
+  /** On the way back, every frame: how far it is to the board now, and how much of the shade is there. */
+  showBack(distM: number, cover: number, still: boolean): void {
+    this.back.hidden = false;
+    this.back.classList.toggle('still', still);
+    this.back.style.opacity = String(cover);
+    const [figure, words] = still
+      ? [`Back ${RETRY_M} m`, 'before the station']
+      : [`${Math.abs(Math.round(distM))} m`, distM < 0 ? 'past the board' : 'before the station'];
+    const [, b, span] = this.back.children;
+    if (b.textContent !== figure) b.textContent = figure;
+    if (span.textContent !== words) span.textContent = words;
+  }
+
+  /** The train is where the next try begins. */
+  backAgain(leg: 1 | 2): void {
+    this.coach.retried(leg);
+    this.clearBack();
+    this.note.textContent = tryWords(++this.tries[leg]);
+    this.noteUntil = performance.now() + NOTE_MS;
+    this.shown = '';
+  }
+
+  private clearBack(): void {
+    this.back.hidden = this.note.hidden = true;
+    this.noteUntil = 0;
   }
 
   /** A short word from Latha, on top of the card that is up. */
@@ -89,6 +133,13 @@ export class FirstDrive {
     this.keys.set(!hide && this.coach.holding);
     if (hide) return;
     if (this.said && performance.now() > this.sayUntil) this.said = '';
+    this.card.hidden = phase === 'back';
+    this.note.hidden = performance.now() > this.noteUntil;
+    if (phase === 'back') {
+      this.root.classList.remove('dim');
+      this.ring.hidden = true;
+      return;
+    }
     if (phase === 'tour' || phase === 'more') this.showTour(phase === 'tour' ? TOUR : MORE, v);
     else if (phase === 'retry') this.showRetry(v);
     else this.showLesson(v);
@@ -153,7 +204,7 @@ export class FirstDrive {
   private draw(key: string, html: string): void {
     if (key === this.shown) return;
     this.shown = key;
-    this.card.innerHTML = html;
+    this.card.innerHTML = `${html}<button type="button" data-do="skip" class="fd-skip">Skip the lesson</button>`;
     if (this.coach.holding) this.card.querySelector<HTMLElement>('.kc-btn.main')?.focus({ preventScroll: true });
   }
 
@@ -181,9 +232,10 @@ export class FirstDrive {
   private press(what: string): void {
     this.host.click();
     const { coach } = this;
+    if (what === 'skip') return this.host.skip();
     if (what === 'back') coach.turn(-1);
     else if (what === 'retry') {
-      coach.retried(this.leg);
+      coach.goBack();
       this.host.retry(this.leg);
     } else if (what === 'next' && !coach.turn(1)) {
       if (coach.phase === 'tour') {
@@ -198,6 +250,7 @@ export class FirstDrive {
     if (e.metaKey || e.ctrlKey || e.altKey || e.key === 'Tab') return;
     e.preventDefault();
     if (e.repeat) return;
+    if (this.coach.phase === 'back') return;
     const has = (what: string): boolean => !!this.card.querySelector(`[data-do="${what}"]`);
     const focused = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('#first-drive [data-do]')?.dataset.do;
     if (e.key === 'Enter' || e.key === ' ') this.press(focused ?? (has('retry') ? 'retry' : 'next'));

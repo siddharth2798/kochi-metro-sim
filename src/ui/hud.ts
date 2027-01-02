@@ -184,6 +184,11 @@ export class HudController {
     this.bindElements();
   }
 
+  /** On the way back for another try the card at the top would show one tip after another. */
+  setGoingBack(on: boolean): void {
+    this.root.classList.toggle('going-back', on);
+  }
+
   private template(): string {
     return /* html */ `
       <!-- Top-Left Minimal Brand / Score Chip -->

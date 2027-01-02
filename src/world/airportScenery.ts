@@ -14,6 +14,7 @@ import { buildFrontage, type Frontage } from './frontage';
 import type { FrontageData } from './frontagePlan';
 import { buildInfillBuildings, type InfillSystem } from './infillBuildings';
 import { planInfillSteps } from './infillPlan';
+import { SEE_THROUGH } from './solids';
 import { buildFlatPolygons, buildProceduralBuildings, type GeomBucket, type SceneryKit } from './scenery';
 import { buildVegetation, type VegetationSystem } from './vegetation';
 import { hashCell } from './vegRandom';
@@ -151,6 +152,7 @@ export function buildAirportScenery(opts: AirportSceneryOptions): AirportScenery
     });
     yield;
     const landmarks = buildAirportLandmarks(plan, data.airfield);
+    vegetation.group.userData[SEE_THROUGH] = true;
     group.add(infill.group, vegetation.group, landmarks.group);
     world = { plan, data, front, infill, vegetation, landmarks };
     setWeather(weather);

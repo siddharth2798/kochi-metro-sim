@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import * as THREE from 'three';
 import { chaseInTunnel, tracksideInTunnel, tracksideLook, tunnelAnchor, type TunnelTrack } from './tunnelCamera';
+import type { ClearView } from './clearView';
 import { PHONE, viewSize } from '../phone';
 import type { CameraMode, GraphicsSettings, SplinePose, WeatherMode } from '../types';
 import type { TrackSpline } from '../sim/spline';
@@ -64,7 +65,9 @@ export interface SceneRig {
     placeInCab: (camera: THREE.PerspectiveCamera) => void,
     towing?: boolean,
     /** Given on a line that runs below the street somewhere. */
-    tunnel?: TunnelTrack
+    tunnel?: TunnelTrack,
+    /** Keeps the outside views clear of houses. Without it they stay at their own place. */
+    clear?: ClearView
   ) => number;
   /** Puts the camera straight to its place on the next frame, for a train that starts somewhere else. */
   cutCamera: () => void;
@@ -81,6 +84,13 @@ export function exteriorCameraOffsets(
   if (mode === 'chase') return { lateral: towing ? -16 : -11.5, height: 13.5 };
   return { lateral: side * 24, height: 6.5 };
 }
+
+/** The middle of the train is this far behind its front. */
+const MID_BACK_M = 33;
+/** The trackside camera stays until the front of the train is this far past it. */
+const TRACKSIDE_STAYS_M = 115;
+/** It stands on one side of the line for a while, then on the other. */
+const tracksideSide = (anchorS: number): 1 | -1 => (Math.floor(anchorS / 200) % 2 === 0 ? 1 : -1);
 
 function makeFallbackGroundTexture(): THREE.CanvasTexture {
   const size = 512;
@@ -1103,7 +1113,8 @@ export function createSceneRig(canvas: HTMLCanvasElement): SceneRig {
     speedMs: number,
     placeInCab: (camera: THREE.PerspectiveCamera) => void,
     towing = false,
-    tunnel?: TunnelTrack
+    tunnel?: TunnelTrack,
+    clear?: ClearView
   ): number {
     const modeChanged = mode !== currentCamMode;
     currentCamMode = mode;
@@ -1121,11 +1132,12 @@ export function createSceneRig(canvas: HTMLCanvasElement): SceneRig {
       const ref = towing ? leadPose : midPose;
       const backDist = towing ? 86 : 42;
       const cameraS = Math.max(0, ref.s - backDist);
-      const offsets = exteriorCameraOffsets('chase', 1, towing);
-      const targetPos = new THREE.Vector3(
-        ref.x - ref.tx * backDist + ref.rx * offsets.lateral,
-        ref.y + offsets.height,
-        ref.z - ref.tz * backDist + ref.rz * offsets.lateral
+      const own = exteriorCameraOffsets('chase', 1, towing);
+      const place = clear?.chasePlace(ref.s, own, backDist);
+      const targetPos = place?.at ?? new THREE.Vector3(
+        ref.x - ref.tx * backDist + ref.rx * own.lateral,
+        ref.y + own.height,
+        ref.z - ref.tz * backDist + ref.rz * own.lateral
       );
       const lookBack = towing ? 58 : 16;
       const targetLook = new THREE.Vector3(
@@ -1134,7 +1146,7 @@ export function createSceneRig(canvas: HTMLCanvasElement): SceneRig {
         leadPose.z - leadPose.tz * lookBack
       );
       const over = tunnel?.overAt(cameraS) ?? 0;
-      if (tunnel && over > 0) targetPos.lerp(tunnel.pointAt(cameraS, tunnel.offsetAt(cameraS), offsets.height), over);
+      if (tunnel && over > 0) targetPos.lerp(tunnel.pointAt(cameraS, tunnel.offsetAt(cameraS), place?.height ?? own.height), over);
       const depth = tunnel?.depthAt(cameraS) ?? 0;
       if (tunnel && depth > 0) {
         const shot = chaseInTunnel(tunnel, cameraS, leadPose.s);
@@ -1161,7 +1173,7 @@ export function createSceneRig(canvas: HTMLCanvasElement): SceneRig {
     const reanchor =
       modeChanged ||
       tracksideAnchorS < -100 ||
-      leadPose.s - tracksideAnchorS > 115 ||
+      leadPose.s - tracksideAnchorS > TRACKSIDE_STAYS_M ||
       tracksideAnchorS - leadPose.s > 260;
     const wasUnderground = tracksideUnderground;
     if (reanchor) {
@@ -1171,16 +1183,21 @@ export function createSceneRig(canvas: HTMLCanvasElement): SceneRig {
         tracksideAnchorS = near;
         tracksidePos.copy(tracksideInTunnel(tunnel, near));
       } else {
-        tracksideAnchorS = leadPose.s + (speedMs > 2 ? 95 : 42);
-        const side = Math.floor(tracksideAnchorS / 200) % 2 === 0 ? 1 : -1;
+        // In whole tens, so that the next place is known while the train is on its way
+        tracksideAnchorS = Math.floor((leadPose.s + (speedMs > 2 ? 95 : 42)) / 10) * 10;
+        const side = tracksideSide(tracksideAnchorS);
         const offsets = exteriorCameraOffsets('trackside', side);
         const longitudinal = Math.min(95, Math.max(40, tracksideAnchorS - midPose.s));
-        tracksidePos.set(
+        if (clear) tracksidePos.copy(clear.tracksidePlace(tracksideAnchorS - (speedMs > 2 ? MID_BACK_M : 0), side));
+        else tracksidePos.set(
           midPose.x + leadPose.tx * longitudinal + leadPose.rx * offsets.lateral,
           leadPose.y + offsets.height,
           midPose.z + leadPose.tz * longitudinal + leadPose.rz * offsets.lateral
         );
       }
+    } else if (!tracksideUnderground) {
+      const next = tracksideAnchorS + TRACKSIDE_STAYS_M + 95;
+      clear?.prepareTrackside(next - MID_BACK_M, tracksideSide(next));
     }
     const targetLook = tunnel && tracksideUnderground
       ? tracksideLook(tunnel, tracksideAnchorS, leadPose.s)

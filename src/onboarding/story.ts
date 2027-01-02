@@ -17,17 +17,21 @@ export class FirstStory {
   /** The first picture is there, or will not come. */
   readonly ready: Promise<void>;
 
-  /** `before` may put a question over the first picture. The story then begins once it is answered. */
-  constructor(container: HTMLElement, private readonly done: () => void, before?: (story: HTMLElement) => Promise<void>) {
+  /**
+   * `driven` is for who knows the game from another device: neither the story nor the first drive.
+   * `before` may put a question over the first picture. The story then begins once it is answered.
+   */
+  constructor(container: HTMLElement, private readonly done: () => void, private readonly driven: () => void, before?: (story: HTMLElement) => Promise<void>) {
     this.root.id = 'first-story';
     this.root.innerHTML = /* html */ `
       ${PAGES.map((p, i) => `<img src="${p.picture}" alt="" style="object-position:${p.at}" ${i ? '' : 'class="on"'}>`).join('')}
-      <div class="fs-top"><div class="fs-bars" role="img"></div><button type="button" data-do="skip" class="kc-btn dark">Skip story</button></div>
+      <div class="fs-top"><div class="fs-bars" role="img"></div><div class="fs-skip"><button type="button" data-do="driven" class="kc-btn dark">I have played before</button><button type="button" data-do="skip" class="kc-btn dark">Skip story</button></div></div>
       <div class="fs-foot"><div class="fs-lines" aria-live="polite"></div>
         <div class="fs-nav"><button type="button" data-do="back" class="kc-btn dark big">Back</button><button type="button" data-do="next" class="kc-btn bright big"></button></div></div>`;
     this.root.addEventListener('click', (e) => {
       const what = (e.target as HTMLElement).closest<HTMLElement>('[data-do]')?.dataset.do;
       if (what === 'skip') this.finish();
+      else if (what === 'driven') this.finish(this.driven);
       else if (what) this.go(this.page + (what === 'back' ? -1 : 1));
     });
     const first = this.root.querySelector('img')!;
@@ -63,12 +67,13 @@ export class FirstStory {
     next.focus({ preventScroll: true });
   }
 
-  private finish(): void {
-    if (!this.root.isConnected) return;
+  private finish(next = this.done): void {
+    if (!this.root.isConnected || this.root.classList.contains('over')) return;
     this.keys.set(false);
-    // The loader comes up over it, and then it is no longer needed
+    // The loader comes up over it, or it fades to the first screen, and then it is no longer needed
+    if (next === this.driven) this.root.classList.add('over');
     window.setTimeout(() => this.root.remove(), 400);
-    this.done();
+    next();
   }
 
   private onKey(e: KeyboardEvent): void {

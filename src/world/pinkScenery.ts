@@ -15,6 +15,7 @@ import type { FrontageData } from './frontagePlan';
 import { GeoBatch, disposeGroup, type PathLike } from './geoKit';
 import { buildInfillBuildings, type InfillSystem } from './infillBuildings';
 import { planInfillSteps } from './infillPlan';
+import { SEE_THROUGH } from './solids';
 import { addPinkFlyover } from './pinkFlyover';
 import { PINK_CELL_M } from './pinkGround';
 import { buildPinkLandmarks, type PinkLandmarks } from './pinkLandmarks';
@@ -185,6 +186,7 @@ export function buildPinkScenery(opts: PinkSceneryOptions): PinkScenery {
     addPinkFlyover(fb, flyover, heightAt);
     const deck = fb.build(site.mats, ['lamp']);
     deck.name = 'palarivattom-flyover';
+    for (const g of [vegetation.group, traffic.group]) g.userData[SEE_THROUGH] = true;
     group.add(infill.group, vegetation.group, traffic.group, landmarks.group, deck);
     world = { plan, data, front, infill, vegetation, street, traffic, landmarks, flyover: deck, road };
     setWeather(weather, wetNow);

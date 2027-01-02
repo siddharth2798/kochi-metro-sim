@@ -47,9 +47,9 @@ export interface DriveView {
 /**
  * tour: round the screen · wait: doors shut, red signal · away, slow, hold, stop: the four lessons · doors: stopped well ·
  * more: the other buttons, at the first stop · shut: ready to leave it · solo, solostop, solodoors: the second leg ·
- * retry: went too far · done
+ * retry: went too far · back: on the way back for another try · done
  */
-export type Phase = 'tour' | 'wait' | 'away' | 'slow' | 'hold' | 'stop' | 'doors' | 'more' | 'shut' | 'solo' | 'solostop' | 'solodoors' | 'retry' | 'done';
+export type Phase = 'tour' | 'wait' | 'away' | 'slow' | 'hold' | 'stop' | 'doors' | 'more' | 'shut' | 'solo' | 'solostop' | 'solodoors' | 'retry' | 'back' | 'done';
 
 export const TOUR_STEPS = 6;
 export const MORE_STEPS = 6;
@@ -62,7 +62,7 @@ export class Coach {
 
   /** The train stands still while there is something to read. */
   get holding(): boolean {
-    return this.phase === 'tour' || this.phase === 'more' || this.phase === 'retry';
+    return this.phase === 'tour' || this.phase === 'more' || this.phase === 'retry' || this.phase === 'back';
   }
 
   /** Goes on to the next card. False at the end of the cards. */
@@ -84,6 +84,11 @@ export class Coach {
     this.phase = 'shut';
   }
 
+  goBack(): void {
+    this.phase = 'back';
+  }
+
+  /** The train is there again, before the stop. */
   retried(leg: 1 | 2): void {
     this.phase = leg === 1 ? 'stop' : 'solostop';
   }

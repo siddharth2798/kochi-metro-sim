@@ -40,6 +40,7 @@ import { createRoadSurface } from './roadSurface';
 import { createTrafficFlow } from './traffic';
 import type { PeriyarSystem } from './periyar';
 import { buildInfillBuildings } from './infillBuildings';
+import { SEE_THROUGH } from './solids';
 import { planInfillSteps, type InfillBuilding, type InfillSource } from './infillPlan';
 import { buildVegetation, type FoliageTextures } from './vegetation';
 import { byWeather, isNight, mix, rainOf } from '../sim/weather';
@@ -721,6 +722,7 @@ export function* buildScenerySteps(
     isNoted,
     notedGreen: front?.plan.greenAt,
   });
+  vegetation.group.userData[SEE_THROUGH] = true;
   group.add(vegetation.group);
   yield;
 
@@ -747,6 +749,7 @@ export function* buildScenerySteps(
   AI_SETS.forEach((info, i) => {
     const train = trainKit.createTrain(info, 'ALVA');
     train.group.visible = false;
+    train.group.userData[SEE_THROUGH] = true;
     group.add(train.group);
     aiTrains.push({ train, s: 1150 + i * 4550, speedMs: 14, doors: 0, dwell: 0, served: -1 });
   });

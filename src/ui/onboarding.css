@@ -63,6 +63,8 @@
 #first-story > img.on { opacity: 1; }
 #first-story.asking > :is(.fs-top, .fs-foot) { display: none; }
 .fs-top { position: absolute; left: 0; right: 0; top: 0; display: flex; align-items: center; gap: 28px; padding: 24px clamp(20px, 4.4vw, 56px); }
+.fs-skip { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 12px; }
+#first-story.over { opacity: 0; pointer-events: none; transition: opacity 0.35s; }
 .fs-bars { flex: 1; display: flex; gap: 8px; }
 .fs-bars i { flex: 1; height: 6px; border-radius: 6px; background: rgb(5 18 23 / 0.5); box-shadow: 0 0 0 1px rgb(255 255 255 / 0.4); }
 .fs-bars i.on { background: #ffffff; }
@@ -97,6 +99,8 @@
 .fd-card p.fd-said { margin-top: 10px; padding: 8px 12px 4px; border-radius: 9px; background: #fff3c4; font-weight: 700; }
 .fd-card p.fd-small { margin-top: 10px; font-size: 16px; color: var(--muted); text-align: center; }
 .fd-card > .kc-btn { width: 100%; margin-top: 16px; }
+.fd-skip { display: block; margin: 12px auto -6px; padding: 6px 10px 2px; border: 0; border-radius: 8px; background: none; color: var(--muted); font: 700 16px 'Manjari', system-ui, sans-serif; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.fd-skip:hover { color: var(--ink); }
 .fd-nav { display: flex; justify-content: space-between; gap: 10px; margin-top: 16px; }
 .fd-big { display: flex; align-items: center; gap: 14px; margin-top: 12px; padding: 10px 14px; border-radius: 10px; background: var(--soft); font-size: 17px; line-height: 1.3; }
 .fd-big > span { padding-top: 4px; }
@@ -110,6 +114,20 @@
 .fd-steps { display: flex; gap: 6px; margin-top: 14px; }
 .fd-steps i { flex: 1; height: 6px; border-radius: 6px; background: #d5e4e4; }
 .fd-steps i.on { background: var(--teal); }
+
+/* On the way back for another try: how far it is to the board, or a blur where less motion is asked for */
+.fd-card[hidden], .fd-back[hidden], .fd-note[hidden] { display: none; }
+.fd-trail { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.fd-back { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; padding-top: 15vh; color: #ffffff; background: radial-gradient(rgb(5 18 23 / 0.12) 30%, rgb(5 18 23 / 0.6)); text-shadow: 0 2px 16px rgb(5 18 23 / 0.9); }
+.fd-back.still { padding-top: 32vh; background: rgb(5 18 23 / 0.62); backdrop-filter: blur(22px); }
+.fd-back i { display: flex; gap: 4px; }
+.fd-back.still i { display: none; }
+.fd-back i::before, .fd-back i::after { content: ''; border: 17px solid transparent; border-right: 25px solid #ffffff; border-left: 0; }
+.fd-back b { font: 800 clamp(48px, 7vw, 92px) / 1.15 var(--num); font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
+.fd-back span { font-size: 24px; font-weight: 700; }
+.fd-note { position: absolute; left: 50%; top: 134px; translate: -50% 0; padding: 10px 20px 6px; border-radius: 10px; background: var(--sun); color: var(--ink); font-size: 20px; font-weight: 700; white-space: nowrap; box-shadow: 0 8px 24px rgb(0 0 0 / 0.3); }
+/* What it says of the stop would change all the way back */
+#hud-root.going-back > :has(> #hud-next) { visibility: hidden; }
 
 /* --- The end of the first drive ---------------------------------------------------------------- */
 #first-finish { position: fixed; inset: 0; z-index: 35; pointer-events: auto; overflow-y: auto; background: #6f93ad; }
