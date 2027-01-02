@@ -16,12 +16,12 @@
     "build-data": "tsx scripts/build-track-data.ts"
   },
   "dependencies": {
-    "three": "^0.174.0"
+    "three": "^0.188.0"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.1.0",
     "@types/node": "^22.0.0",
-    "@types/three": "^0.174.0",
+    "@types/three": "^0.188.0",
     "tailwindcss": "^4.1.0",
     "tsx": "^4.19.0",
     "typescript": "^5.8.0",
