@@ -534,10 +534,10 @@ export function buildPassengers(spline: TrackSpline): PassengerSystem {
       raised: THREE.BufferGeometry;
     }
     const cut = new Map<string, THREE.BufferGeometry>();
-    const maskOf = (p: PersonInfo, far: THREE.BufferGeometry): THREE.BufferGeometry => {
+    const maskOf = (p: PersonInfo, full: THREE.BufferGeometry, far: THREE.BufferGeometry): THREE.BufferGeometry => {
       let g = cut.get(p.name);
       if (!g) {
-        g = maskGeometry(far, p.neck, LOOKS_DOWN[p.name]);
+        g = maskGeometry([full, far], p.head);
         disposables.push(g);
         cut.set(p.name, g);
       }
@@ -559,7 +559,7 @@ export function buildPassengers(spline: TrackSpline): PassengerSystem {
         const dye = tintFor(p.name, Math.floor(r() * 1e6));
         if (masksOnly) {
           const m = spot.matrix.clone().multiply(at(0, p.sit ? -p.floor : 0, 0));
-          if (wearsMask(seed * 101 + i)) b.add('mask', maskOf(p, far), m, MASK_COLOURS[i % 3]);
+          if (wearsMask(seed * 101 + i)) b.add('mask', maskOf(p, full, far), m, MASK_COLOURS[i % 3]);
           continue;
         }
         const fine = close?.(spot, p);
@@ -754,7 +754,7 @@ export function buildPassengers(spline: TrackSpline): PassengerSystem {
       makeMasks = null;
       const wearers = placements.map((_, i) => i).filter((i) => wearsMask(i));
       const kinds = [...new Set(wearers.map((i) => personOf[i]))];
-      const cuts = new Map(kinds.map((k) => [k, maskGeometry(geos[k][0], posed[k].p.neck, LOOKS_DOWN[posed[k].p.name])]));
+      const cuts = new Map(kinds.map((k) => [k, maskGeometry(geos[k], posed[k].p.head)]));
       disposables.push(...cuts.values());
       const corners = [...cuts.values()].reduce((n, g) => n + g.attributes.position.count, 0);
       const map = maskPicture();
@@ -769,7 +769,7 @@ export function buildPassengers(spline: TrackSpline): PassengerSystem {
           .replace('#include <begin_vertex>', `#include <begin_vertex>\n${SWAY}`);
       };
       cloth.customProgramCacheKey = () => 'km-mask-crowd';
-      const own = new THREE.BatchedMesh(placements.length, corners, corners, cloth);
+      const own = new THREE.BatchedMesh(placements.length, corners, [...cuts.values()].reduce((n, g) => n + g.index!.count, 0), cloth);
       own.sortObjects = false;
       own.frustumCulled = false;
       const ids = new Map([...cuts].map(([k, g]) => [k, own.addGeometry(g)]));
@@ -788,7 +788,7 @@ export function buildPassengers(spline: TrackSpline): PassengerSystem {
       worn.customProgramCacheKey = () => 'km-mask-walker';
       disposables.push(map, cloth, worn);
       const walkerCuts = movers.map((p, k) => {
-        const g = maskGeometry(moverGeos[k][0], p.neck);
+        const g = maskGeometry(moverGeos[k], p.head);
         disposables.push(g);
         return g;
       });

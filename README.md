@@ -65,7 +65,7 @@ The game runs on laptops, desktops and tablets. Phones get a page that describes
 
 ```bash
 npm install
-npm test      # Vitest suite (100 files, 750 tests)
+npm test      # Vitest suite (100 files, 752 tests)
 npm run build # TypeScript check + production bundle
 npm run dev   # Local dev server
 ```

@@ -168,6 +168,14 @@ def drop_hidden(objs):
         bm.from_mesh(o.data)
         bm.faces.ensure_lookup_table()
         bmesh.ops.delete(bm, geom=[bm.faces[i] for i in gone], context="FACES")
+        # A small gap in the middle of the cloth was seen after all, from somewhere the rays did not start
+        part = bm.faces.layers.int.get("part")
+        made = bmesh.ops.holes_fill(bm, edges=[e for e in bm.edges if e.is_boundary], sides=12)["faces"]
+        if made:
+            own = next((f[part] for f in bm.faces if f not in made), 0) if part else 0
+            for f in bmesh.ops.triangulate(bm, faces=made)["faces"]:
+                if part:
+                    f[part] = own
         bm.to_mesh(o.data)
         bm.free()
 
@@ -354,6 +362,174 @@ def number(o, k):
     a.data.foreach_set("value", np.full(len(o.data.polygons), k, "i4"))
 
 
+# Triangles each part keeps in the copy seen from afar, and by everybody on board a train. Reduced as one piece,
+# the figure would lose its small parts first: fingers, spectacles, the edge of a sleeve
+FAR = {"head": 290, "hair": 170, "earrings": 16, "arm": 150, "shirt": 260, "top": 230, "kurta": 250, "saree": 430, "blouse": 190,
+       "trousers": 110, "leggings": 70, "mundu": 90, "dupatta": 190, "shoe": 30, "foot": 34, "sandal": 24, "phone": 12,
+       "pack": 80, "bag": 70, "tote": 60, "cap": 60, "belt": 30, "case_shell": 60, "case_hardware": 60}
+
+
+def far_glasses(fig):
+    """Spectacles drawn with as few triangles as keep their shape: two bent rims, a bridge and the sides."""
+    H, k = fig.head, 0.955 if fig.female else 1.0
+    pts, tris = [], []
+
+    def tube(path, r, closed=False):
+        path = [np.array(a, dtype=float) for a in path]
+        base, n = len(pts), len(path)
+        for i, a in enumerate(path):
+            way = path[(i + 1) % n if closed else min(i + 1, n - 1)] - path[i - 1 if closed or i else 0]
+            way /= np.linalg.norm(way)
+            u = np.cross(way, (0, 0, 1) if abs(way[2]) < 0.8 else (0, 1, 0))
+            u /= np.linalg.norm(u)
+            w = np.cross(way, u)
+            pts.extend((a + r * (np.cos(t) * u + np.sin(t) * w), np.cos(t) * u + np.sin(t) * w) for t in (0.5, 2.6, 4.7))
+        for i in range(n if closed else n - 1):
+            a, b = base + i * 3, base + (i + 1) % n * 3
+            for j in range(3):
+                l = (j + 1) % 3
+                tris.extend([(a + j, a + l, b + l), (a + j, b + l, b + j)])
+
+    for s in (1, -1):
+        rim = []
+        for t in np.arange(10) / 10 * 2 * np.pi:
+            c, d = np.cos(t), np.sin(t)
+            x, y = 0.0335 + 0.0235 * np.sign(c) * abs(c) ** (2 / 2.6), 0.0015 + 0.0180 * np.sign(d) * abs(d) ** (2 / 2.6)
+            rim.append((s * x, y, 0.0945 - 3.6 * x ** 2))
+        tube(rim, 0.0017, True)
+        tube([(s * 0.0565, 0.0065, 0.0830), (s * 0.0745, 0.0085, 0.012), (s * 0.0770, 0.006, -0.008)], 0.0017)
+    tube([(-0.0115, 0.0060, 0.0940), (0, 0.0075, 0.0970), (0.0115, 0.0060, 0.0940)], 0.0017)
+    q, no = (np.array([a[i] for a in pts]) for i in (0, 1))
+    q[:, 0] *= H.wide
+    R = fig.head_rot.T
+    t = np.array(tris)
+    # Wound so that every face looks the way its corners do
+    flat = np.cross(q[t[:, 1]] - q[t[:, 0]], q[t[:, 2]] - q[t[:, 0]])
+    back = (flat * no[t].sum(1)).sum(1) < 0
+    t[back] = t[back][:, ::-1]
+    return ((q * k) @ R + fig.head_at) * fig.scale, no @ R, t
+
+
+def far_uv(v, t, full, ft):
+    """Gives every corner its place on the picture afresh, from the patch of it that the triangle lies on.
+
+    Reducing a mesh moves corners from one patch to the next, which would smear the cloth across the triangle."""
+    from mathutils import Vector
+    from mathutils.bvhtree import BVHTree
+    _, weld = np.unique(np.round(np.concatenate([full[:, :3] * 2e4, full[:, 6:8] * 4096], 1)).astype("i8"), axis=0, return_inverse=True)
+    w = weld.reshape(-1)[ft]
+    root = np.arange(w.max() + 1)
+    while True:
+        new = root.copy()
+        for k in range(3):
+            np.minimum.at(new, w[:, k], root[w].min(1))
+        new = new[new]
+        if (new == root).all():
+            break
+        root = new
+    patch = root[w[:, 0]]
+    size = np.bincount(patch, minlength=len(root))
+    points = [Vector(a) for a in full[:, :3].astype(float)]
+    whole = BVHTree.FromPolygons(points, [tuple(map(int, a)) for a in ft])
+    trees = {}
+    flat = np.cross(full[ft[:, 1], :3] - full[ft[:, 0], :3], full[ft[:, 2], :3] - full[ft[:, 0], :3])
+    rows = []
+    for a, b, c in t:
+        mid = (v[a, :3] + v[b, :3] + v[c, :3]) / 3
+        way = np.cross(v[b, :3] - v[a, :3], v[c, :3] - v[a, :3])
+        # A patch of a few triangles is only taken when nothing larger is at hand
+        near = [(d + (0.01 if size[patch[j]] < 6 else 0), j) for _, _, j, d in whole.find_nearest_range(Vector(mid.astype(float)), 0.05) if flat[j] @ way > 0]
+        j = min(near)[1] if near else whole.find_nearest(Vector(mid.astype(float)))[2]
+        k = patch[j]
+        if k not in trees:
+            of = np.flatnonzero(patch == k)
+            trees[k] = of, BVHTree.FromPolygons(points, [tuple(map(int, ft[i])) for i in of])
+        of, tree = trees[k]
+        for i in (a, b, c):
+            at, _, f, _ = tree.find_nearest(Vector(v[i, :3].astype(float)))
+            x, y, z = (full[q] for q in ft[of[f]])
+            m = np.stack([y[:3] - x[:3], z[:3] - x[:3]], 1).astype(float)
+            s = np.clip(np.linalg.lstsq(m, np.array(at) - x[:3], rcond=None)[0], 0, 1)
+            s /= max(1, s.sum())
+            row = v[i].copy()
+            row[6:8] = x[6:8] + s[0] * (y[6:8] - x[6:8]) + s[1] * (z[6:8] - x[6:8])
+            rows.append(row)
+    rows = np.array(rows, "f4")
+    _, first, inv = np.unique(np.round(rows[:, :8] * np.array([2e4] * 3 + [60] * 3 + [4096] * 2)).astype("i8"), axis=0, return_index=True, return_inverse=True)
+    return rows[first], inv.reshape(-1, 3)
+
+
+def tuck(v, pname, fig):
+    """Keeps the order of the layers, which a coarse surface would break: sleeves over arms, a scarf over a dress."""
+    if pname.startswith("arm"):
+        cuff = fig.cuffs.get(-1 if pname.endswith("-1") else 1)
+        if cuff:
+            end, way = np.array(cuff[0]) * fig.scale, np.array(cuff[1])
+            q = v[:, :3] - end
+            along = q @ way
+            off = q - along[:, None] * way
+            inside = (along < 0.004) & (np.linalg.norm(off, axis=1) < 0.08)
+            v[inside, :3] -= off[inside] * 0.35
+    elif pname == "head":
+        low = v[:, 1] < (fig.neck[1] + 0.01) * fig.scale
+        v[low, :3] -= v[low, 3:6] * 0.004
+        wide = low & (np.hypot(v[:, 0] - fig.neck[0] * fig.scale, v[:, 2] - fig.neck[2] * fig.scale) > 0.08)
+        v[wide, :3] -= v[wide, 3:6] * 0.008
+    elif pname in ("dupatta", "bag", "pack"):
+        v[:, :3] += v[:, 3:6] * 0.004
+    elif pname == "saree":
+        over = v[:, 1] > 1.0 * fig.scale
+        v[over, :3] += v[over, 3:6] * 0.005
+
+
+def far_copy(low, names, fig, picture):
+    """The figure with few triangles. Each part is reduced by itself and takes its shading from the full one."""
+    import bmesh
+    from mathutils.kdtree import KDTree
+    part = np.empty(len(low.data.polygons), "i4")
+    low.data.attributes["part"].data.foreach_get("value", part)
+    rows, tris, base = [], [], 0
+    for i, pname in enumerate(names):
+        if not (part == i).any():
+            continue
+        o = low.copy()
+        o.data = low.data.copy()
+        bpy.context.collection.objects.link(o)
+        bm = bmesh.new()
+        bm.from_mesh(o.data)
+        bm.faces.ensure_lookup_table()
+        bmesh.ops.delete(bm, geom=[bm.faces[k] for k in np.flatnonzero(part != i)], context="FACES")
+        bm.to_mesh(o.data)
+        bm.free()
+        full, ft = vertex_rows(o, ("tint", "gloss"))
+        if pname == "glasses":
+            p, n, t = far_glasses(fig)
+            v = np.concatenate([p, n, np.repeat(np.median(full[:, 6:], 0)[None], len(p), 0)], 1)
+            # The darkest of its own texels: between two islands there may be something else
+            x, y = np.clip((full[:, 6:8] * TILE).astype(int), 0, TILE - 1).T
+            v[:, 6:8] = full[np.argmin(picture[y, x, :3].sum(1)), 6:8]
+        else:
+            reduce_to(o, FAR[pname.rstrip("-1")])
+            v, t = vertex_rows(o, ("tint", "gloss"))
+            tree = KDTree(len(full))
+            for j, a in enumerate(full[:, :3]):
+                tree.insert(a, j)
+            tree.balance()
+            for a in v:
+                near = tree.find_n(a[:3], 4)
+                m = sum(full[j, 3:6] / (d + 0.002) for _, j, d in near)
+                # A fold has two sides: never take the shading of the other one
+                if m @ a[3:6] > 0.3 * np.linalg.norm(m):
+                    a[3:6] = m / np.linalg.norm(m)
+            v, t = far_uv(v, t, full, ft)
+            tuck(v, pname, fig)
+        rows.append(v.astype("f4"))
+        tris.append(t + base)
+        base += len(v)
+        bpy.data.objects.remove(o)
+    return np.concatenate(rows), np.concatenate(tris)
+
+
 def build(name, out):
     t0 = time.time()
     bpy.ops.wm.read_factory_settings(use_empty=True)
@@ -406,21 +582,14 @@ def build(name, out):
     # Where one garment lies against another the shade comes out in flecks
     img["AO"] = np.maximum(despeckle(img["AO"], 3, 2), 0.3)
 
-    lods = []
-    for ratio in (1.0, 0.15):
-        o = low
-        if ratio < 1:
-            o = low.copy()
-            o.data = low.data.copy()
-            bpy.context.collection.objects.link(o)
-            reduce_to(o, int(sum(len(p.vertices) - 2 for p in low.data.polygons) * ratio))
-        lods.append(vertex_rows(o, ("tint", "gloss")))
+    lods = [vertex_rows(low, ("tint", "gloss")), far_copy(low, names, fig, img["DIFFUSE"])]
     bones = {}
     for (kind, s), v in fig.limbs.items():
         bones[f"{kind}{'L' if s == 1 else 'R'}"] = [list(map(float, np.array(j) * fig.scale)) for j in v[:3]]
     np.savez_compressed(os.path.join(out, name + ".npz"), v0=lods[0][0], t0=lods[0][1], v1=lods[1][0], t1=lods[1][1],
                         diff=img["DIFFUSE"].astype("f2"), norm=img["NORMAL"].astype("f2"), ao=img["AO"][..., 0].astype("f2"),
-                        meta=json.dumps({"walk": bool(fig.rest), "sit": bool(fig.sit), "floor": float(fig.floor * fig.scale), "hip": float(0.895 * fig.scale), "bones": bones, "neck": list(map(float, fig.neck * fig.scale))}))
+                        meta=json.dumps({"walk": bool(fig.rest), "sit": bool(fig.sit), "floor": float(fig.floor * fig.scale), "hip": float(0.895 * fig.scale), "bones": bones, "neck": list(map(float, fig.neck * fig.scale)),
+                                         "head": {"at": list(map(float, fig.head_at * fig.scale)), "turn": list(map(float, fig.look)), "size": float((0.955 if fig.female else 1.0) * fig.scale)}}))
     print(f"BUILT {name} tears {holes} hi {len(lods[0][1])} tris lo {len(lods[1][1])} sculpt {t1 - t0:.0f}s bake {time.time() - t1:.0f}s", flush=True)
 
 

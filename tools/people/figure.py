@@ -22,7 +22,7 @@ class Figure:
                  arms=("hang", "hang"), wear=(), seed=1, rest=False, sit=False):
         self.name, self.head, self.female, self.sway, self.seed = name, head, female, sway, seed
         self.scale = scale or (0.93 if female else 1.0)
-        self.wear, self.rest, self.sit = wear, rest, sit
+        self.wear, self.rest, self.sit, self.look = wear, rest, sit, look
         # A seated figure keeps its trunk where it is; the floor comes up under its feet
         self.floor = 0.405 if sit else 0.0
         rows = np.array(FEMALE if female else MALE, dtype=float)
@@ -39,6 +39,8 @@ class Figure:
         w = 0.137 if female else 0.163
         self.arm_r = 0.84 if female else 1.0
         self.limbs = {}
+        # Where each sleeve ends and which way the arm runs there, noted by the garment that has them
+        self.cuffs = {}
         for i, s in ((0, 1), (1, -1)):
             sh = np.array([top + s * w, 1.362 - (0.004 if female else 0) + s * sway * 0.12, -0.016 + lean])
             wrist, pole, palm, curl = self.arm_pose(arms[i], s, sh)
@@ -179,6 +181,9 @@ class Figure:
                 a = smax(a, (p - V(*end)) @ V(*ax), 0.003)
                 near = np.exp(-(np.linalg.norm(p - V(*el), axis=-1) / 0.085) ** 2)
                 a = a + self.drape(p, 0.0030 + 0.0040 * near, (26, 26, 26), seed + 20)
+            self.cuffs[s] = (end, ax)
+            # However deep the crease, the cloth stays outside the arm
+            a = np.minimum(a, smax(self.arm(p, s) - 0.0048, (p - V(*end)) @ V(*ax), 0.003) if sleeve != "short" else a)
             pit = np.exp(-(np.linalg.norm(p - V(*(sh + np.array([-s * 0.03, -0.085, 0.02]))), axis=-1) / 0.10) ** 2)
             # A few creases run from the armpit towards the chest
             run = (p[..., 0] - sh[0]) * s * 0.55 + (y - sh[1])
@@ -237,6 +242,9 @@ class Figure:
                 f = f - 0.0032 * np.exp(-(ax / 0.006) ** 2) * smooth(-0.01, 0.03, p[..., 2]) * smooth(0.12, 0.3, y)
             # However thin the cloth and deep the crease, it stays outside the leg
             g = np.minimum(g + f, self.leg(p, s, (.0055, .0055, .0055)))
+            if slim > 0.85:
+                # Tight at the ankle: it has to clear the heel as well
+                g = np.minimum(g, smax(self.foot(p, s) - 0.0045, hem + self.floor - y, 0.003))
             d = g if d is None else smin(d, g, 0.012)
         d = smin(d, self.torso(p, 0.010, lo=0.79, hi=top, cap=0.006), 0.03)
         d = smax(d, y - top, 0.004) if not self.sit else smax(d, y - top - 2 * smooth(0.1, 0.16, p[..., 2]), 0.004)
@@ -291,7 +299,7 @@ class Figure:
         x = p[..., 0] - self.at_x(y)
         across = (x * 0.62 - (y - 1.19) * 0.785)
         pleats = 0.0042 * np.sin(across * 240 + noise(p, 7, seed + 3) * 1.2)
-        band = np.maximum(np.abs(body + pleats) - 0.0042, np.abs(across + 0.012 + 0.05 * smooth(1.15, 1.0, y)) - (0.098 + 0.05 * smooth(1.2, 1.0, y)))
+        band = np.maximum(np.maximum(body + pleats - 0.0042, -0.022 - body), np.abs(across + 0.012 + 0.05 * smooth(1.15, 1.0, y)) - (0.098 + 0.05 * smooth(1.2, 1.0, y)))
         band = np.maximum(band, -0.05 - x - (y - 1.0) * 0.1 - 0.12)
         band = np.where(p[..., 2] > -0.03, band, np.maximum(band, 1.28 - y))
         d = smin(d, band, 0.006)
@@ -357,7 +365,7 @@ class Figure:
     def dupatta(self, p, seed=81):
         """Worn as a V across the front, both ends down the back."""
         y, z = p[..., 1], p[..., 2]
-        body = smin(self.torso(p, 0.0225, lo=0.8, hi=1.45), self.shoulders(p, 0.020), 0.03)
+        body = smin(self.torso(p, 0.0245, lo=0.8, hi=1.45), self.shoulders(p, 0.022), 0.03)
         x = np.abs(p[..., 0] - self.at_x(y))
         line = y - (1.190 + 1.70 * x + 1.6 * x * x)
         wander = noise(p, 7, seed) * 1.3
@@ -365,12 +373,14 @@ class Figure:
         wide = 0.076 + 0.012 * smooth(0.11, 0.03, x)
         front = smax(np.maximum(body + 0.0040 * np.sin(line * 82 + wander) - 0.0040, -0.022 - body), np.abs(line + 0.004) - wide, 0.005)
         front = np.where(z > -0.03, front, 1.0)
-        over = smax(np.maximum(body + 0.0040 * np.sin((x - 0.112) * 165 + wander) - 0.0040, -0.022 - body), np.abs(x - 0.112) - 0.044, 0.005)
-        over = np.where((z < 0.0) & (y > 1.10), over, 1.0)
-        zz = -np.interp(y, [0.52, 0.9, 1.05, 1.2], [.176, .160, .146, .138])
-        fold = 0.0065 * np.sin((x - 0.112) * 150 + noise(p, 5, seed + 2) * 1.6)
-        back = np.maximum(np.maximum(np.abs(z - zz + fold) * 0.8 - 0.0044, np.abs(x - 0.112) - 0.043), np.maximum(0.52 - y, y - 1.17))
-        return smin(smin(front, over, 0.010), back, 0.016)
+        # Both ends lie on the back and, when standing, on the skirt below it
+        lie = body
+        if not self.sit:
+            lie = smin(body, self.skirt_loft("kurta")(p, 0.016, lo=0.44, hi=1.09), 0.05)
+        foot = 0.94 if self.sit else 0.56
+        over = smax(np.maximum(lie + 0.0040 * np.sin((x - 0.112) * 165 + wander) - 0.0055, -0.022 - lie), np.abs(x - 0.108) - 0.044, 0.005)
+        over = np.where(z < 0.0, smax(over, foot - y, 0.004), 1.0)
+        return smin(front, over, 0.010)
 
     def backpack(self, p):
         y = p[..., 1]

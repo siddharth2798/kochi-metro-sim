@@ -15,6 +15,8 @@ export interface PersonInfo {
   sit: boolean;
   floor: number;
   neck: [number, number, number];
+  /** The middle of the head, its turn to the left and down in degrees, and its size. */
+  head: { at: [number, number, number]; turn: [number, number]; size: number };
   bones: Record<string, [number, number, number][]>;
   lod: LodInfo[];
 }

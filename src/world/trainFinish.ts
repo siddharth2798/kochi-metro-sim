@@ -39,6 +39,9 @@ export function daylightAt(key: string, x: number, y: number, z: number, shape: 
       // Poles and rails inside keep their own light
       if (out < 1.3) return 1;
       return end * mix(0.6, 1, smooth(0.85, 1.6, y)) * (1 - 0.22 * smooth(2.8, 3.1, y));
+    case 'inside':
+      // The lining is dim under the seats and up against the ceiling
+      return out < 1.25 ? 1 : mix(0.66, 1, smooth(1.1, 1.75, y)) * mix(1, 0.9, smooth(2.7, 3.1, y));
     default:
       return 1;
   }

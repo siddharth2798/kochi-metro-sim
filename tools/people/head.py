@@ -172,7 +172,7 @@ class Head:
             streak = (self.strands(p, 230, 3) * 0.0022 + self.strands(p, 560, 4) * 0.0010) * (0.35 + 0.65 * top)
             part = 0.0
         # Hair leaves the scalp at nothing and gains its depth over a finger's width
-        lift = smooth(-0.003, 0.026 if self.female else 0.023, grows)
+        lift = smooth(-0.003, 0.038, grows)
         d = cran - 0.0010 - (thick + streak) * lift + part * lift
         d = smax(d, -grows * 0.8, 0.003)
         if self.hair == "bun":

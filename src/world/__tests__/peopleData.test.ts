@@ -51,6 +51,27 @@ describe('the figures of the people', () => {
     expect(Buffer.from(plain.bin).equals(Buffer.from(bin))).toBe(true);
   });
 
+  it('come in a coarse form that costs little and keeps the outline of the fine one', async () => {
+    const { peopleData } = await import('../peopleData');
+    const { people, bin } = await peopleData();
+    const box = (l: (typeof people)[0]['lod'][0]): number[] => {
+      const pos = new Int16Array(bin, l.pos, l.count * 3);
+      const ends = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+      pos.forEach((v, i) => {
+        const m = (v / 32767) * 2;
+        ends[i % 3] = Math.min(ends[i % 3], m);
+        ends[3 + (i % 3)] = Math.max(ends[3 + (i % 3)], m);
+      });
+      return ends;
+    };
+    for (const p of people) {
+      const [fine, coarse] = p.lod;
+      expect(coarse.tris, p.name).toBeLessThan(1800);
+      box(fine).forEach((v, i) => expect(Math.abs(box(coarse)[i] - v), p.name).toBeLessThan(0.025));
+    }
+    expect(people.reduce((n, p) => n + p.lod[1].tris, 0) / people.length).toBeLessThan(1400);
+  });
+
   it('are also read from a host that has unpacked them on the way', async () => {
     const { peopleData } = await import('../peopleData');
     const { bin } = await peopleData();

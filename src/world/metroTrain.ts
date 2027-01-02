@@ -3,6 +3,10 @@ import * as THREE from 'three';
 import type { TrackSpline } from '../sim/spline';
 import type { TrainsetInfo, WeatherMode } from '../types';
 import type { FaceKit, RiderMasks } from './passengers';
+import {
+  FLOOR, POSTERS, SEAT_LIME, SEAT_M, SEAT_TEAL, addCeilingLines, addFloor, addHoop, addRailLoop, addSeatRow, addStrandPole, joinPrints,
+  makeInteriorSheet, overhead, printed,
+} from './coachInterior';
 import { COACH_LAYOUT, HALF_BOGIE_M } from './corridor';
 import { GeoBatch, at, canvasTexture, seededRandom } from './geoKit';
 import { byWeather, isNight, mix, rainOf } from '../sim/weather';
@@ -60,7 +64,7 @@ export interface MetroTrainKit {
 }
 
 const PARKED_DETAIL_M = 130;
-export const FLOOR = 1.13;
+export { FLOOR };
 const DOOR_TOP = 3.06;
 const DOOR_HALF = 0.7;
 const WIN_LOW = 1.86;
@@ -576,9 +580,11 @@ function drawSigns(ctx: CanvasRenderingContext2D, info: TrainsetInfo, destinatio
 
 // --- Coach construction -------------------------------------------------------------------------------
 
-const TEAL = 0x14a5a6;
-const LIME = 0x9ec63b;
 const PALE = 0xe9ebe6;
+/** The light grey of the doors, seen from inside. */
+const DOOR_GREY = 0xd3d8d8;
+/** How far the lining stands in from the skin. */
+const LINING = 0.09;
 
 interface CoachGeos {
   /** Seen at any distance. */
@@ -591,8 +597,8 @@ interface CoachGeos {
 }
 
 /** A flat outline drawn in [z, y] and laid against the body side, `out` from its skin. */
-function onSide(shape: THREE.Shape, side: 1 | -1, out: number): THREE.BufferGeometry {
-  const g = new THREE.ShapeGeometry(shape, 5);
+function onSide(shape: THREE.Shape, side: 1 | -1, out: number, corner = 5): THREE.BufferGeometry {
+  const g = new THREE.ShapeGeometry(shape, corner);
   const { position, normal } = g.attributes;
   for (let i = 0; i < position.count; i++) {
     const [z, y] = [position.getX(i), position.getY(i)];
@@ -610,6 +616,32 @@ function onSide(shape: THREE.Shape, side: 1 | -1, out: number): THREE.BufferGeom
   }
   return g;
 }
+
+/** The same outline laid against the inside of the coach, `inset` from the skin. */
+function onLining(shape: THREE.Shape, side: 1 | -1, inset: number): THREE.BufferGeometry {
+  const g = onSide(shape, side, -inset, 3);
+  const { normal } = g.attributes;
+  for (let i = 0; i < normal.count; i++) normal.setXYZ(i, -normal.getX(i), -normal.getY(i), 0);
+  const idx = g.index!;
+  for (let i = 0; i < idx.count; i += 3) {
+    const keep = idx.getX(i + 1);
+    idx.setX(i + 1, idx.getX(i + 2));
+    idx.setX(i + 2, keep);
+  }
+  return g;
+}
+
+/** Black rubber with rounded corners round a window, seen from the seats. */
+function addInnerFrame(b: GeoBatch, h: Hole, side: 1 | -1, inset: number, wide: number): void {
+  const s = roundRect(new THREE.Shape(), h, wide, 0.1);
+  s.holes.push(roundRect(new THREE.Path(), h, -0.016, 0.075));
+  const g = onLining(s, side, inset + 0.003);
+  b.add('inside', g, undefined, 0x171b1d);
+  g.dispose();
+}
+
+/** Where a flat piece faces into the coach from its side. */
+const onWall = (side: 1 | -1, y: number, z: number, inset: number): THREE.Matrix4 => at(side * (halfWidth(y) - inset), y, z, 0, -side * (Math.PI / 2));
 
 function roundRect<T extends THREE.Path>(p: T, h: Hole, grow: number, r: number): T {
   const [x0, x1, y0, y1] = [h.z0 - grow, h.z1 + grow, h.y0 - grow, h.y1 + grow];
@@ -664,8 +696,14 @@ function addLeaf(b: GeoBatch, dz: number, dir: 1 | -1, side: 1 | -1, moves: bool
     // Brushed upright, across the grain of the body, so that the two never run into one another
     const { uv } = skin.attributes;
     for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getY(i) + 0.6, uv.getX(i));
-    b.add('steel', skin, undefined, 0xf1f4f5);
+    if (inward) b.add('inside', skin, undefined, DOOR_GREY);
+    else b.add('steel', skin, undefined, 0xf1f4f5);
+    skin.dispose();
   }
+  addInnerFrame(b, win, side, back, 0.03);
+  const warning = printed('seam', 0.085, 0.085);
+  b.add('print', warning, onWall(side, 2.24, dz + dir * 0.078, back + 0.004));
+  warning.dispose();
   addWindowFrame(b, win, side, LEAF.proud, LEAF.thick - 0.004);
   b.add('glass', glazing(win, side, 0.02));
   // The four edges of the leaf, with a rubber seal down both sides of its face
@@ -746,18 +784,6 @@ function addBogie(b: GeoBatch, z: number): void {
   b.box('dark', 1.9, 0.22, 0.5, at(0, 0.6, z), F);
 }
 
-function addSeatRow(b: GeoBatch, z0: number, z1: number, side: 1 | -1, priority: boolean): void {
-  const n = Math.max(1, Math.round((z1 - z0) / 0.46));
-  const w = (z1 - z0) / n;
-  const c = priority ? LIME : TEAL;
-  b.box('inside', 0.34, 0.3, z1 - z0 - 0.1, at(side * 1.1, FLOOR + 0.2, (z0 + z1) / 2), 0xa9afae);
-  for (let i = 0; i < n; i++) {
-    const z = z0 + w * (i + 0.5);
-    b.box('inside', 0.43, 0.05, w - 0.03, at(side * 1.08, FLOOR + 0.42, z, 0, 0, side * 0.05), c);
-    b.box('inside', 0.05, 0.5, w - 0.03, at(side * 1.285, FLOOR + 0.7, z, 0, 0, side * -0.06), c);
-  }
-}
-
 /** Height of the roof skin at a distance from the middle. */
 function roofY(x: number): number {
   for (let i = SECTION.length - 1; i > 0; i--) {
@@ -825,10 +851,13 @@ function addRoofUnit(b: GeoBatch, d: GeoBatch, zc: number): void {
   }
 }
 
-/** Someone on board: where they stand, or where their hips rest when seated. */
 /** Riders this near a close-up camera are drawn in full. */
 const CLOSE_M = 5.5;
+/** How far the overhead rails reach past the seats, and how far a hoop stands from its doorway. */
+const RAIL_OVER = 0.5;
+const HOOP_CLEAR = 0.1;
 
+/** Someone on board: where they stand, or where their hips rest when seated. */
 export interface RiderSpot {
   matrix: THREE.Matrix4;
   seated: boolean;
@@ -846,6 +875,9 @@ function buildCoach(index: 0 | 1 | 2): CoachGeos {
   const d = new GeoBatch();
   const rand = seededRandom(100 + index);
   const riders: RiderSpot[] = [];
+
+  /** The slanting panels between the walls and the ceiling. */
+  const cove = (side: number, z: number) => at(side * 1.07, 3.17, z, 0, 0, side * -0.55);
 
   const windows: Hole[] = [];
   const bays = [...doors].sort((p, q) => p - q);
@@ -900,7 +932,7 @@ function buildCoach(index: 0 | 1 | 2): CoachGeos {
         0.032,
         0.018,
         0.16,
-        at(side * 1.07, 3.17, z, 0, 0, side * -0.55).multiply(at(side * 0.16, -0.035, 0))
+        cove(side, z).multiply(at(side * 0.16, -0.035, 0))
       );
     }
     // Lettering
@@ -917,14 +949,17 @@ function buildCoach(index: 0 | 1 | 2): CoachGeos {
   lampDisc.dispose();
 
   // Lining, floor and ceiling
+  const zi = cab ? 6.95 : zFront;
   for (const side of [1, -1] as const) {
-    b.add('inside', sidePanel(zRear, cab ? 6.95 : zFront, FLOOR, 3.1, [...windows, ...doorHoles], side, 0.09, true), undefined, PALE);
-    b.box('inside', 0.5, 0.05, (cab ? 6.95 : zFront) - zRear, at(side * 1.07, 3.17, ((cab ? 6.95 : zFront) + zRear) / 2, 0, 0, side * -0.55), 0xdfe3e0);
+    const lining = sidePanel(zRear, zi, FLOOR, 3.1, holes, side, LINING, true);
+    b.add('inside', lining, undefined, PALE);
+    lining.dispose();
+    b.box('inside', 0.5, 0.05, zi - zRear, cove(side, (zi + zRear) / 2), 0xdfe3e0);
     b.box('strip', 0.13, 0.02, (cab ? 6.7 : zFront - 0.2) - zRear - 0.2, at(side * 0.62, 3.262, ((cab ? 6.7 : zFront - 0.2) + zRear + 0.2) / 2));
   }
-  const zi = cab ? 6.95 : zFront;
-  b.box('inside', 2.66, 0.04, zi - zRear, at(0, FLOOR - 0.02, (zi + zRear) / 2), 0x9ea3a3);
+  addFloor(b, zRear, zi);
   b.box('inside', 1.75, 0.04, zi - zRear, at(0, 3.29, (zi + zRear) / 2), 0xeef0ec);
+  addCeilingLines(d, zRear, zi);
   if (cab) b.box('inside', 2.66, 2.1, 0.06, at(0, FLOOR + 1.05, 6.95), 0xdde1de);
   // Coach end walls around the gangway
   const arch = [[halfWidth(3.175), 3.175], ...SECTION.filter(([, y]) => y > 3.2)].map(([x, y]) => new THREE.Vector2(Math.max(0, x - 0.012), y - 0.012));
@@ -939,38 +974,59 @@ function buildCoach(index: 0 | 1 | 2): CoachGeos {
   }
   endCap.dispose();
 
-  // Seats run lengthways between the doors, with poles and strap hangers over them
+  // Seats run lengthways between the doors, with a hoop at each doorway and rails with hand straps overhead
   windows.forEach((w, i) => {
+    const color = i === 0 ? SEAT_LIME : SEAT_TEAL;
+    const pad = w.z1 - w.z0 > 1.6 ? 0.45 : 0.1;
+    const [z0, z1] = [w.z0 - pad, w.z1 + pad];
     for (const side of [1, -1] as const) {
-      const pad = w.z1 - w.z0 > 1.6 ? 0.45 : 0.1;
-      addSeatRow(d, w.z0 - pad, w.z1 + pad, side, i === 0);
-      const n = Math.round((w.z1 - w.z0 + pad * 2) / 0.46);
+      addSeatRow(d, z0, z1, side, color);
+      const n = Math.round((z1 - z0) / SEAT_M);
       for (let k = 0; k < n; k++) {
-        const z = w.z0 - pad + (k + 0.5) * 0.46;
+        const z = z0 + (k + 0.5) * SEAT_M;
         // The seats at one window are kept free: Diwali Sky is watched from there
         const kept = index === 1 && side === -1 && Math.abs(z) < 1.3;
         if (rand() < 0.62 && !kept) riders.push({ matrix: at(side * 1.03, FLOOR, z, 0, (-side * Math.PI) / 2), seated: true });
       }
-      const rail = new THREE.CylinderGeometry(0.017, 0.017, w.z1 - w.z0 + pad * 2, 8);
-      d.add('steel', rail, at(side * 0.78, FLOOR + 1.86, (w.z0 + w.z1) / 2, Math.PI / 2));
-      rail.dispose();
-      const pole = new THREE.CylinderGeometry(0.018, 0.018, 2.12, 8);
-      for (const z of [w.z0 - pad, w.z1 + pad]) d.add('steel', pole, at(side * 0.82, FLOOR + 1.06, z));
-      pole.dispose();
-      for (let z = w.z0; z <= w.z1; z += 0.36) {
-        d.box('inside', 0.02, 0.17, 0.035, at(side * 0.78, FLOOR + 1.77, z), TEAL);
-        d.box('inside', 0.02, 0.025, 0.12, at(side * 0.78, FLOOR + 1.68, z), TEAL);
-      }
+      addInnerFrame(d, w, side, LINING, 0.045);
+      const advert = printed(i % 2 === 0 ? 'coveA' : 'coveB', 1.3, 0.334);
+      d.add('print', advert, cove(side, (z0 + z1) / 2).multiply(overhead(side, 0.029)));
+      advert.dispose();
     }
+    addRailLoop(d, Math.max(zRear + 0.3, z0 - RAIL_OVER), Math.min(zi - 0.3, z1 + RAIL_OVER), color);
   });
-  for (const z of doors) {
-    const pole = new THREE.CylinderGeometry(0.02, 0.02, 2.14, 8);
-    d.add('steel', pole, at(0, FLOOR + 1.07, z));
-    pole.dispose();
+  doors.forEach((z, i) => {
+    addStrandPole(d, z);
     if (rand() < 0.75) {
       riders.push({ matrix: at((rand() - 0.5) * 0.9, FLOOR, z + 0.35 + rand() * 0.4, 0, rand() * 6.28), seated: false });
     }
-  }
+    for (const side of [1, -1] as const) {
+      const notice = printed('over', 1.18, 0.1);
+      d.add('print', notice, onWall(side, DOOR_TOP - 0.055, z, 0.05));
+      notice.dispose();
+      for (const end of [1, -1]) {
+        const edge = z + end * DOOR_HALF;
+        // The door pillar: its return to the leaf, a grab handle let into it and a steel plate at its foot
+        b.box('inside', 0.06, DOOR_TOP - FLOOR, 0.02, at(side * 1.37, (DOOR_TOP + FLOOR) / 2, edge + end * 0.01), 0xdfe3e1);
+        d.box('inside', 0.012, 0.42, 0.045, at(side * (1.45 - LINING), FLOOR + 1.1, edge + end * 0.06), 0x6f7779);
+        d.box('inside', 0.012, 0.2, 0.17, at(side * (1.435 - LINING), FLOOR + 0.1, edge + end * 0.09), 0xd5dadc);
+        if (edge > zi - 0.5) continue;
+        const row = windows.find((w) => Math.abs((end === 1 ? w.z0 : w.z1) - edge) < 1);
+        if (row) addHoop(d, edge + end * HOOP_CLEAR, side, end === side);
+      }
+      const poster = printed(POSTERS[(i * 2 + (side === 1 ? 0 : 1)) % POSTERS.length], 0.3, 0.42);
+      const beside = windows.find((w) => w.z0 > z && w.z0 - z < 2);
+      if (beside) d.add('print', poster, onWall(side, 2.36, (z + DOOR_HALF + 0.12 + beside.z0 - 0.045) / 2, LINING + 0.006));
+      poster.dispose();
+      if (i % 2 === 0) {
+        const alarm = printed('alarm', 0.13, 0.257);
+        const where = z - DOOR_HALF - 0.14;
+        d.box('inside', 0.05, 0.27, 0.15, at(side * (1.45 - LINING - 0.02), 2.3, where), 0xf2f3f1);
+        d.add('print', alarm, onWall(side, 2.3, where, LINING + 0.047));
+        alarm.dispose();
+      }
+    }
+  });
 
   // Underframe equipment between the bogies
   for (const [z, len, w, h] of [[-3.4, 2.2, 2.3, 0.55], [-0.9, 1.7, 2.35, 0.6], [1.3, 1.5, 2.2, 0.5], [3.4, 1.8, 2.3, 0.56]]) {
@@ -1049,23 +1105,31 @@ function buildCoach(index: 0 | 1 | 2): CoachGeos {
   const leaves = ([1, -1] as const).map((dir) => {
     const l = new GeoBatch();
     for (const z of doors) addLeaf(l, z, dir, platformSide, true);
-    return shadeCoach(l.geometries(true), shape);
+    return shadeCoach(joinPrints(l.geometries(true)), shape);
   }) as CoachGeos['leaves'];
-  return { body: shadeCoach(b.geometries(true), shape), detail: shadeCoach(d.geometries(true), shape), leaves, riders };
+  return { body: shadeCoach(joinPrints(b.geometries(true)), shape), detail: shadeCoach(joinPrints(d.geometries(true)), shape), leaves, riders };
 }
 
 /** Folded gangway bellows with a floor plate, one unit long in Z so it can be stretched to fit. */
 function buildBellows(): THREE.BufferGeometry {
   const b = new GeoBatch();
   const folds = 9;
+  const side = new THREE.PlaneGeometry(1 / folds, 2.2);
+  const top = new THREE.PlaneGeometry(2.3, 1 / folds);
   for (let i = 0; i < folds; i++) {
     const z = (i + 0.5) / folds - 0.5;
     const g = i % 2 === 0 ? 0 : 0.055;
     const c = i % 2 === 0 ? 0x4a5053 : 0x2b2f31;
     for (const s of [-1, 1]) b.box('g', 0.1, 2.25, 1 / folds, at(s * (1.2 - g), 2.12, z), c);
     b.box('g', 2.45 - g * 2, 0.1, 1 / folds, at(0, 3.27 - g, z), c);
-    b.box('g', 2.4 - g * 2, 0.1, 1 / folds, at(0, 0.98, z), c);
+    b.box('g', 2.4 - g * 2, 0.1, 1 / folds, at(0, 1.07, z), c);
+    // Light grey folds inside, as far as the passengers see
+    const pale = i % 2 === 0 ? 0xb4b9b9 : 0x8d9394;
+    for (const s of [-1, 1]) b.add('g', side, at(s * (1.144 - g), 2.12, z, 0, -s * (Math.PI / 2)), pale);
+    b.add('g', top, at(0, 3.214 - g, z, Math.PI / 2), pale);
   }
+  side.dispose();
+  top.dispose();
   return b.geometries(true).get('g')!;
 }
 
@@ -1079,12 +1143,12 @@ export function createMetroTrainKit(): MetroTrainKit {
   const roofRelief = makeRoofTexture(true);
   const shadeTex = makeShadeTexture();
   const std = (p: THREE.MeshStandardMaterialParameters) => new THREE.MeshStandardMaterial(p);
-  /** Lit from within: glows with its own vertex colour. */
+  /** Lit from within: glows with its own colour and print. */
   const glow = (m: THREE.MeshStandardMaterial) => {
     m.onBeforeCompile = (sh) => {
       sh.fragmentShader = sh.fragmentShader.replace(
         '#include <emissivemap_fragment>',
-        '#include <emissivemap_fragment>\n totalEmissiveRadiance *= vColor;'
+        '#include <emissivemap_fragment>\n totalEmissiveRadiance *= diffuseColor.rgb;'
       );
     };
     return m;
@@ -1095,14 +1159,16 @@ export function createMetroTrainKit(): MetroTrainKit {
   const roof = litByHall(std({ map: roofTex, normalMap: roofRelief, color: 0xc3c9cb, roughness: 0.42, metalness: 0.6, vertexColors: true }));
   const shade = new THREE.MeshBasicMaterial({ color: 0x000000, map: shadeTex, transparent: true, depthWrite: false, side: THREE.DoubleSide });
   const dark = litByHall(std({ roughness: 0.72, metalness: 0.35, vertexColors: true }));
-  const inside = glow(std({ roughness: 0.75, metalness: 0, vertexColors: true, emissive: 0xffffff, emissiveIntensity: 0.3 }));
+  const sheet = makeInteriorSheet();
+  const inside = glow(std({ map: sheet, roughness: 0.5, metalness: 0, vertexColors: true, emissive: 0xffffff, emissiveIntensity: 0.3 }));
   const strip = std({ color: 0xffffff, emissive: 0xf6faff, emissiveIntensity: 1 });
   const glass = litByHall(mirrorSkyline(std({ color: 0x0c1519, roughness: 0.06, metalness: 0.4, transparent: true, opacity: 0.62, depthWrite: false }), 1.3));
+  const screen = new THREE.MeshStandardMaterial({ color: 0xcfe6e2, roughness: 0.08, metalness: 0, transparent: true, opacity: 0.11, depthWrite: false, side: THREE.DoubleSide });
   const mask = litByHall(mirrorSkyline(std({ map: maskTex, roughnessMap: maskRough, roughness: 1, metalness: 0.12, vertexColors: true, side: THREE.DoubleSide }), 1.7));
   const amber = std({ color: 0x3b2204, emissive: 0xff8c14, emissiveIntensity: 0 });
   const head = new THREE.MeshBasicMaterial({ color: 0xf4f8ff });
   const tail = new THREE.MeshBasicMaterial({ color: 0xc81e1e });
-  Object.assign(mats, { steel, paint, roof, shade, dark, inside, strip, glass, mask, amber, head, tail });
+  Object.assign(mats, { steel, paint, roof, shade, dark, inside, strip, glass, screen, mask, amber, head, tail });
 
   // Soft halo so lamps read as lit at a distance after dark
   const haloTex = canvasTexture(64, 64, (ctx) => {
@@ -1138,6 +1204,7 @@ export function createMetroTrainKit(): MetroTrainKit {
       m.castShadow = shadows && (key === 'steel' || key === 'paint' || key === 'mask' || key === 'dark' || key === 'roof');
       m.receiveShadow = key === 'steel' || key === 'paint' || key === 'mask' || key === 'roof';
       if (key === 'glass') m.renderOrder = 2;
+      if (key === 'screen') m.renderOrder = 3;
       m.matrixAutoUpdate = false;
       parent.add(m);
     }
@@ -1233,7 +1300,7 @@ export function createMetroTrainKit(): MetroTrainKit {
     const trainMats: Record<string, THREE.Material> = { amber: extDoorMat, intDoorLamp: intDoorLampMat };
 
     const coaches: THREE.Group[] = [];
-    const details: THREE.Group[] = [];
+    const details: THREE.Object3D[] = [];
     const ownCabins: THREE.Group[] = [];
     const leaves: Array<{ group: THREE.Group; shade?: THREE.Object3D; dir: number; out: number }> = [];
     geos.forEach((g, i) => {
@@ -1256,6 +1323,8 @@ export function createMetroTrainKit(): MetroTrainKit {
         meshes(leaf, set, sign, false);
         leaves.push({ group: leaf, shade: leaf.children.find((c) => c instanceof THREE.Mesh && c.material === shade), dir: k === 0 ? 1 : -1, out: i === 2 ? -1 : 1 });
         body.add(leaf);
+        // The inner faces are only for those on board
+        for (const c of leaf.children) if (c instanceof THREE.Mesh && c.material === inside) details.push(c);
       });
       if (i !== 1) {
         for (const x of [-0.95, 0.95]) {
@@ -1419,7 +1488,7 @@ export function createMetroTrainKit(): MetroTrainKit {
     wetNow = wet;
     const night = isNight(mode);
     inside.emissiveIntensity = byWeather(mode, wet, 0.26, 0.5, 0.78) * cabinLight;
-    strip.emissiveIntensity = byWeather(mode, wet, 1, 1.7, 2.4) * cabinLight;
+    strip.emissiveIntensity = byWeather(mode, wet, 1.5, 1.9, 2.4) * cabinLight;
     glass.opacity = byWeather(mode, wet, 0.62, 0.5, 0.3);
     headHalo.opacity = byWeather(mode, wet, 0.14, 0.6, 0.85);
     tailHalo.opacity = byWeather(mode, wet, 0.06, 0.5, 0.8);
@@ -1440,7 +1509,7 @@ export function createMetroTrainKit(): MetroTrainKit {
     bellowsGeo.dispose();
     lampPicture?.dispose();
     for (const m of [...Object.values(mats), headHalo, tailHalo]) m.dispose();
-    for (const t of [maskTex, maskRough, steelTex, roofTex, roofRelief, shadeTex, haloTex]) t.dispose();
+    for (const t of [maskTex, maskRough, steelTex, roofTex, roofRelief, shadeTex, haloTex, sheet]) t.dispose();
   }
 
   return { createTrain, createParked, setRiders, setMasked, setCloseUp, setLookUp, setWeather, setCabinLight, dispose };

@@ -14,116 +14,176 @@ export function wearsMask(n: number): boolean {
   return (Math.imul(n + 1, 2654435761) >>> 0) / 2 ** 32 < MASKED_SHARE;
 }
 
-// The picture of a mask, in metres: across the face, and up from the foot of the neck
-const W = { from: -0.1, to: 0.1 };
-const H = { from: 0.02, to: 0.17 };
+/** Where somebody's head is: its middle, how far it is turned to the left and held down, and its size. */
+export interface HeadPose {
+  at: readonly [number, number, number];
+  turn: readonly [number, number];
+  size: number;
+}
 
-const smooth = (a: number, b: number, x: number): number => {
-  const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
-  return t * t * (3 - 2 * t);
-};
+/** The axis the cloth is bent round, in front of the middle of the head. */
+const AXIS_Z = 0.02;
+/** Across the face, in degrees; the last ones on both sides are the seams that the loops hang on. */
+const ACROSS = [-68, -52, -36, -22, -10, 0, 10, 22, 36, 52, 68];
+const ROWS = 6;
+/** Upper and lower edge by the angle from the nose, in metres from the middle of a head of usual size. */
+const EDGE: Array<[number, number, number]> = [[0, -0.008, -0.098], [10, -0.013, -0.098], [22, -0.021, -0.096], [36, -0.024, -0.09], [52, -0.026, -0.078], [68, -0.03, -0.064]];
+/** The loops: where they leave the cloth, and the angle and height at which they reach the ear. */
+const LOOPS: Array<[number, number]> = [[-0.034, 0.012], [-0.06, -0.022]];
+const EAR_DEG = 104;
+/** The strip of the picture that is plain white, for the loops. */
+const PLAIN_V = 0.96;
+const CLOTH_V = 0.9;
+
+function edge(deg: number): [number, number] {
+  const a = Math.abs(deg);
+  const i = Math.max(1, EDGE.findIndex(([d]) => d >= a));
+  const [p, q] = [EDGE[i - 1], EDGE[i]];
+  const k = (a - p[0]) / (q[0] - p[0]);
+  return [p[1] + (q[1] - p[1]) * k, p[2] + (q[2] - p[2]) * k];
+}
 
 /**
- * The part of a figure's face that a mask covers. `full` is the figure in full detail, facing +Z; `neck` the foot
- * of its neck; `downDeg` how far it holds its head down. Skin weights come along if the figure has them.
+ * A mask made to measure: a sheet stretched over the nose and the chin of this face, its edges lying on the skin,
+ * and two loops to each ear. `figures` are the forms in which the wearer is drawn, as the coarse ones bulge here and there. Skin weights come from
+ * the first, if it has them.
  */
-export function maskGeometry(full: THREE.BufferGeometry, neck: readonly [number, number, number], downDeg = 0): THREE.BufferGeometry {
-  const { position, normal, skinIndex, skinWeight } = full.attributes;
-  const index = full.index!;
-  const [nx, ny, nz] = neck;
-  const turn = THREE.MathUtils.degToRad(downDeg);
-  /** Where a point of the face would be with the head held level: across, up and forward from the neck. */
-  const level = (v: number, out: THREE.Vector3): THREE.Vector3 => {
-    const y = position.getY(v) - ny;
-    const z = position.getZ(v) - nz;
-    const a = -turn * smooth(-0.01, 0.1, y);
-    return out.set(position.getX(v) - nx, y * Math.cos(a) - z * Math.sin(a), y * Math.sin(a) + z * Math.cos(a));
+export function maskGeometry(figures: THREE.BufferGeometry[], head: HeadPose): THREE.BufferGeometry {
+  const { skinIndex, skinWeight } = figures[0].attributes;
+  const frame = new THREE.Matrix4()
+    .makeRotationFromEuler(new THREE.Euler(THREE.MathUtils.degToRad(head.turn[1]), THREE.MathUtils.degToRad(head.turn[0]), 0, 'YXZ'))
+    .scale(new THREE.Vector3(head.size, head.size, head.size))
+    .setPosition(...head.at);
+  const level = frame.clone().invert();
+  // The triangles of the head, held level
+  const tris: Array<{ t: THREE.Triangle; v: number; skin: boolean }> = [];
+  figures.forEach(({ attributes: { position, kmMask }, index }, f) => {
+    for (let i = 0; i < index!.count; i += 3) {
+      const v = index!.getX(i);
+      const [a, b, c] = [0, 1, 2].map((k) => new THREE.Vector3().fromBufferAttribute(position, index!.getX(i + k)).applyMatrix4(level));
+      if ([a, b, c].every((q) => q.y > -0.15 && q.y < 0.05 && Math.hypot(q.x, q.z) < 0.13))
+        tris.push({ t: new THREE.Triangle(a, b, c), v: f ? -1 : v, skin: !kmMask || kmMask.getY(v) < 0.5 });
+    }
+  });
+  const ray = new THREE.Ray();
+  const hit = new THREE.Vector3();
+  /** How far the head reaches from the axis that way, and the corner it was met at. */
+  const reach = (deg: number, y: number, hairToo = false): [number, number] => {
+    const a = THREE.MathUtils.degToRad(deg);
+    ray.direction.set(-Math.sin(a), 0, -Math.cos(a));
+    ray.origin.set(Math.sin(a) * 0.2, y, AXIS_Z + Math.cos(a) * 0.2);
+    let [far, at] = [0, tris[0]?.v ?? 0];
+    for (const { t, v, skin } of tris) {
+      if (!(skin || hairToo) || !ray.intersectTriangle(t.a, t.b, t.c, false, hit)) continue;
+      const r = 0.2 - hit.distanceTo(ray.origin);
+      if (r > far) [far, at] = [r, v < 0 ? at : v];
+    }
+    return [far, at];
   };
-  const p = new THREE.Vector3();
-  let nose = -Infinity;
-  for (let i = 0; i < index.count; i++) {
-    level(index.getX(i), p);
-    if (p.y > 0.07 && p.y < 0.2 && Math.abs(p.x) < 0.05) nose = Math.max(nose, p.z);
+
+  const pos: number[] = [];
+  const uv: number[] = [];
+  const from: number[] = [];
+  const idx: number[] = [];
+  const put = (deg: number, y: number, r: number, u: number, v: number, corner: number): void => {
+    const a = THREE.MathUtils.degToRad(deg);
+    hit.set(Math.sin(a) * r, y, AXIS_Z + Math.cos(a) * r).applyMatrix4(frame);
+    pos.push(hit.x, hit.y, hit.z);
+    uv.push(u, v);
+    from.push(corner);
+  };
+
+  // The cloth
+  const cols = ACROSS.length;
+  const ys = ACROSS.map((deg) => Array.from({ length: ROWS + 1 }, (_, j) => edge(deg)[0] + ((edge(deg)[1] - edge(deg)[0]) * j) / ROWS));
+  const met = ACROSS.map((deg, i) => ys[i].map((y) => reach(deg, y)));
+  let out = met.map((c) => c.map(([r]) => r + 0.005));
+  for (let pass = 0; pass < 10; pass++) {
+    // Cloth under tension bridges every hollow
+    out = out.map((c, i) => c.map((r, j) => {
+      const up = j > 0 && j < ROWS ? (c[j - 1] + c[j + 1]) / 2 : 0;
+      const side = i > 0 && i < cols - 1 ? (out[i - 1][j] + out[i + 1][j]) / 2 : 0;
+      return Math.max(r, up * 0.998, side * 0.998);
+    }));
   }
-  /** Across the face along its curve, in the metres of the picture: the cloth is bent round it, not laid on flat. */
-  const round = (q: THREE.Vector3): number => Math.atan2(q.x, q.z - nose + 0.095) * 0.064;
-  const covers = (v: number): boolean => {
-    level(v, p);
-    const x = Math.abs(round(p));
-    // Beside the cloth there is only the loop to the ear
-    const [low, high] = x < 0.07 ? [0.02, 0.152] : [0.055, 0.14];
-    return p.y > low && p.y < high && x < W.to && Math.abs(p.x) < 0.1;
-  };
-  const [pos, nor, uv, skinI, skinW]: number[][] = [[], [], [], [], []];
-  const n = new THREE.Vector3();
-  for (let i = 0; i < index.count; i += 3) {
-    const tri = [index.getX(i), index.getX(i + 1), index.getX(i + 2)];
-    if (!tri.some(covers)) continue;
-    for (const v of tri) {
-      level(v, p);
-      // It stands off the skin, most of all over the nose
-      const x = round(p);
-      const off = 0.011 - 0.007 * smooth(0.045, 0.075, Math.abs(x)) + 0.008 * Math.max(0, 1 - Math.abs(p.x) / 0.035) * (p.y > 0.085 ? 1 : 0);
-      n.fromBufferAttribute(normal, v);
-      pos.push(position.getX(v) + n.x * off, position.getY(v) + n.y * off, position.getZ(v) + n.z * off + 0.003 * (1 - smooth(0.045, 0.075, Math.abs(x))));
-      uv.push((x - W.from) / (W.to - W.from), (p.y - H.from) / (H.to - H.from));
-      // Stiff cloth, smoother than the face below it
-      n.set(p.x * 9, (p.y - 0.085) * 3, 1).normalize();
-      nor.push(n.x, n.y, n.z);
-      if (skinIndex) {
-        for (let c = 0; c < 4; c++) {
-          skinI.push(skinIndex.getComponent(v, c));
-          skinW.push(skinWeight.getComponent(v, c));
-        }
+  ACROSS.forEach((deg, i) => {
+    for (let j = 0; j <= ROWS; j++) {
+      const rim = i === 0 || i === cols - 1 || j === 0;
+      // Over the nose the wire bends the upper edge into a smooth arch; the lower one is drawn in under the chin
+      const r = rim ? Math.max(met[i][j][0] + 0.002, Math.abs(deg) < 30 ? out[i][j] : 0) : j === ROWS ? Math.max(met[i][j][0] + 0.002, out[i][j - 1] * 0.9) : out[i][j];
+      put(deg, ys[i][j], r, i / (cols - 1), CLOTH_V * (1 - j / ROWS), met[i][j][1]);
+    }
+  });
+  const row = ROWS + 1;
+  for (let i = 0; i < cols - 1; i++) {
+    for (let j = 0; j < ROWS; j++) {
+      const a = i * row + j;
+      idx.push(a, a + 1, a + row + 1, a, a + row + 1, a + row);
+    }
+  }
+  // The loops
+  const last = ACROSS[cols - 1];
+  for (const side of [-1, 1]) {
+    for (const [y0, y1] of LOOPS) {
+      const steps = 3;
+      const base = pos.length / 3;
+      for (let k = 0; k <= steps; k++) {
+        const deg = side * (last - 2 + ((EAR_DEG - last + 2) * k) / steps);
+        const y = y0 + ((y1 - y0) * k) / steps;
+        const [r, corner] = reach(deg, y, true);
+        for (const o of [0.0016, -0.0016]) put(deg, y + o, r + 0.003, 0.5, PLAIN_V, corner);
+      }
+      for (let k = 0; k < steps; k++) {
+        const a = base + k * 2;
+        if (side > 0) idx.push(a, a + 1, a + 3, a, a + 3, a + 2);
+        else idx.push(a, a + 3, a + 1, a, a + 2, a + 3);
       }
     }
   }
+
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
   g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  g.setIndex(idx);
+  g.computeVertexNormals();
   if (skinIndex) {
-    g.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(skinI, 4));
-    g.setAttribute('skinWeight', new THREE.Float32BufferAttribute(skinW, 4));
+    const four = (a: THREE.BufferAttribute | THREE.InterleavedBufferAttribute) => from.flatMap((v) => [0, 1, 2, 3].map((c) => a.getComponent(v, c)));
+    g.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(four(skinIndex), 4));
+    g.setAttribute('skinWeight', new THREE.Float32BufferAttribute(four(skinWeight), 4));
   }
-  g.setIndex(Array.from({ length: pos.length / 3 }, (_, i) => i));
   return g;
 }
 
-/** The cloth, its folds and the loops to the ears; clear all round it. */
+/** The cloth with its folds, the seam round it and the wire over the nose. */
 export function maskPicture(): THREE.Texture {
-  return canvasTexture(512, 384, (g) => {
-    const X = (m: number) => ((m - W.from) / (W.to - W.from)) * 512;
-    const Y = (m: number) => 384 - ((m - H.from) / (H.to - H.from)) * 384;
-    g.fillStyle = 'rgba(255,255,255,0.004)';
-    g.fillRect(0, 0, 512, 384);
-    g.strokeStyle = g.fillStyle = '#fff';
-    g.lineWidth = 7;
-    for (const q of [-1, 1]) {
+  return canvasTexture(256, 160, (g) => {
+    g.fillStyle = '#fff';
+    g.fillRect(0, 0, 256, 160);
+    const top = 160 * (1 - CLOTH_V);
+    const deep = 160 - top;
+    const line = (y: number, sag: number, width: number, color: string) => {
+      g.strokeStyle = color;
+      g.lineWidth = width;
       g.beginPath();
-      g.moveTo(X(q * 0.06), Y(0.118));
-      g.lineTo(X(q * 0.1), Y(0.135));
-      g.moveTo(X(q * 0.055), Y(0.062));
-      g.lineTo(X(q * 0.1), Y(0.098));
+      g.moveTo(6, top + deep * y);
+      g.quadraticCurveTo(128, top + deep * (y + sag), 250, top + deep * y);
+      g.stroke();
+    };
+    // Each fold catches the light above and throws a soft shade below
+    for (const y of [0.34, 0.52, 0.7]) {
+      line(y + 0.03, 0.03, 9, 'rgba(70,90,105,0.10)');
+      line(y, 0.03, 2.5, 'rgba(60,80,95,0.34)');
+    }
+    line(0.09, 0, 2, 'rgba(60,80,95,0.28)');
+    line(0.94, 0, 2, 'rgba(60,80,95,0.28)');
+    g.strokeStyle = 'rgba(60,80,95,0.22)';
+    for (const x of [7, 249]) {
+      g.beginPath();
+      g.moveTo(x, top + 4);
+      g.lineTo(x, 157);
       g.stroke();
     }
-    g.beginPath();
-    g.moveTo(X(-0.066), Y(0.118));
-    g.quadraticCurveTo(X(-0.03), Y(0.128), X(0), Y(0.147));
-    g.quadraticCurveTo(X(0.03), Y(0.128), X(0.066), Y(0.118));
-    g.lineTo(X(0.06), Y(0.062));
-    g.quadraticCurveTo(X(0.03), Y(0.03), X(0), Y(0.028));
-    g.quadraticCurveTo(X(-0.03), Y(0.03), X(-0.06), Y(0.062));
-    g.closePath();
-    g.fill();
-    g.clip();
-    g.strokeStyle = 'rgba(70,90,100,0.35)';
-    g.lineWidth = 4;
-    for (const h of [0.066, 0.082, 0.098]) {
-      g.beginPath();
-      g.moveTo(X(-0.07), Y(h + 0.004));
-      g.quadraticCurveTo(X(0), Y(h - 0.006), X(0.07), Y(h + 0.004));
-      g.stroke();
-    }
+    g.fillStyle = 'rgba(120,135,145,0.25)';
+    g.fillRect(96, top + 5, 64, 5);
   });
 }

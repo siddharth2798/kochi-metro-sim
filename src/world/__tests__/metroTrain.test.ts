@@ -70,4 +70,24 @@ describe('the metro train', () => {
       expect(Math.abs(m.parent!.position.z)).toBeCloseTo(0.66);
     }
   });
+
+  it('fits out each coach in few meshes, all of it within the walls', () => {
+    for (const c of train.coaches) {
+      const all = meshes(c);
+      expect(all.length).toBeLessThan(32);
+      expect(all.reduce((n, m) => n + (m.geometry.index?.count ?? m.geometry.attributes.position.count) / 3, 0)).toBeLessThan(45_000);
+    }
+    // Seats, rails, posters and lining share one mesh, which has one picture
+    const lined = meshes(train.coaches[1]).filter((m) => (m.material as THREE.MeshStandardMaterial).map && m.geometry.attributes.uv && m.geometry.index!.count > 9000);
+    expect(lined.length).toBeGreaterThan(0);
+    const p = new THREE.Vector3();
+    for (const m of lined) {
+      const { position, uv } = m.geometry.attributes;
+      for (let i = 0; i < position.count; i++) {
+        expect(Math.abs(p.fromBufferAttribute(position, i).x)).toBeLessThan(1.5);
+        expect(uv.getX(i)).toBeGreaterThanOrEqual(0);
+        expect(uv.getX(i)).toBeLessThanOrEqual(1);
+      }
+    }
+  });
 });
